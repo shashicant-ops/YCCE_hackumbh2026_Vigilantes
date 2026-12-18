@@ -42,15 +42,25 @@ export default function HomePage() {
   const [highContrast, setHighContrast] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [health, setHealth] = useState<{ supabaseConnected: boolean; sarvamConfigured: boolean } | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [authRes, dashRes] = await Promise.all([fetch("/api/auth"), fetch("/api/dashboard")]);
+      const [authRes, dashRes, healthRes] = await Promise.all([
+        fetch("/api/auth"),
+        fetch("/api/dashboard"),
+        fetch("/api/health"),
+      ]);
       const authJson = await authRes.json();
       const dashJson = await dashRes.json();
+      const healthJson = await healthRes.json();
       setDemoAccounts(authJson.demoAccounts ?? []);
       setDashData(dashJson);
+      setHealth({
+        supabaseConnected: Boolean(healthJson?.supabase?.connected),
+        sarvamConfigured: Boolean(healthJson?.sarvam?.configured),
+      });
     } finally {
       setLoading(false);
     }
@@ -90,6 +100,24 @@ export default function HomePage() {
           </div>
 
           <div className="flex items-center gap-3">
+            {health && (
+              <div className="hidden items-center gap-1.5 md:flex">
+                <span
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                    health.supabaseConnected ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"
+                  }`}
+                >
+                  {health.supabaseConnected ? "Supabase Live" : "Local SQLite"}
+                </span>
+                <span
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                    health.sarvamConfigured ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {health.sarvamConfigured ? "Sarvam AI Live" : "Udaan Local"}
+                </span>
+              </div>
+            )}
             {/* Role / Account Switcher */}
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5">
               <UserCheck className="h-4 w-4 text-indigo-600" />

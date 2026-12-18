@@ -403,7 +403,7 @@ export function repairTimetableDisruption(
         `INSERT INTO announcements (id, title, body, category, target_role, posted_by)
          VALUES (?, ?, ?, 'timetable_alert', 'all', ?)`
       ).run(
-        `ann_tt_${Date.now()}`,
+        `ann_tt_${outageId}`,
         `Live Timetable Repair: ${params.outageType.toUpperCase()} ${params.targetId} (${params.dayOfWeek})`,
         `${repairedSlotsCount}/${affected.length} affected slots repaired with ${validation.violations.length} hard constraint violations. Reason: ${params.reason}`,
         actorUserId ?? "usr_admin_1"
@@ -419,7 +419,7 @@ export function repairTimetableDisruption(
         );
         for (const gu of groupUsers) {
           insertNotif.run(
-            `notif_tt_${Date.now()}_${gu.user_id}`,
+            `notif_tt_${outageId}_${gu.user_id}`,
             gu.user_id,
             "Immediate Timetable Update",
             `Your class schedule for ${params.dayOfWeek} was automatically updated due to ${params.reason}.`

@@ -25,7 +25,7 @@ async function trySarvamChat(prompt: string, contextSummary: string): Promise<st
         "api-subscription-key": apiKey,
       },
       body: JSON.stringify({
-        model: "sarvam-m",
+        model: "sarvam-105b",
         messages: [
           {
             role: "system",
