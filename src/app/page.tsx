@@ -18,6 +18,7 @@ import { FacultyDashboard } from "@/components/FacultyDashboard";
 import { HodDashboard } from "@/components/HodDashboard";
 import { AdminDashboard } from "@/components/AdminDashboard";
 import { UdaanAssistant } from "@/components/UdaanAssistant";
+import type { UdaanDirective } from "@/lib/udaanActionExecutor";
 
 interface DemoAccount {
   email: string;
@@ -42,6 +43,7 @@ export default function HomePage() {
   const [highContrast, setHighContrast] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [udaanDirective, setUdaanDirective] = useState<UdaanDirective | null>(null);
   const [health, setHealth] = useState<{ supabaseConnected: boolean; sarvamConfigured: boolean } | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -211,7 +213,14 @@ export default function HomePage() {
           </div>
         ) : (
           <>
-            {role === "student" && <StudentDashboard data={dashData} activeTab={activeTab} onRefresh={loadAll} />}
+            {role === "student" && (
+              <StudentDashboard
+                data={dashData}
+                activeTab={activeTab}
+                onRefresh={loadAll}
+                udaanDirective={udaanDirective}
+              />
+            )}
             {role === "faculty" && <FacultyDashboard data={dashData} onRefresh={loadAll} />}
             {role === "hod" && <HodDashboard data={dashData} onRefresh={loadAll} />}
             {role === "admin" && <AdminDashboard data={dashData} onRefresh={loadAll} />}
@@ -222,6 +231,7 @@ export default function HomePage() {
       <UdaanAssistant
         onNavigate={(tab) => setActiveTab(tab)}
         onRefresh={loadAll}
+        onDirective={setUdaanDirective}
         highContrast={highContrast}
         onToggleHighContrast={() => setHighContrast((h) => !h)}
       />

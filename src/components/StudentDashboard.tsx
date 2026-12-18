@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import type { UdaanDirective } from "@/lib/udaanActionExecutor";
 import {
   AlertTriangle,
   Award,
@@ -26,9 +27,10 @@ interface StudentDashboardProps {
   data: Record<string, unknown>;
   activeTab: string;
   onRefresh: () => void;
+  udaanDirective?: UdaanDirective | null;
 }
 
-export function StudentDashboard({ data, activeTab, onRefresh }: StudentDashboardProps) {
+export function StudentDashboard({ data, activeTab, onRefresh, udaanDirective }: StudentDashboardProps) {
   const student = data.student as Record<string, unknown>;
   const attendance = (data.attendance ?? []) as Array<Record<string, unknown>>;
   const marks = (data.marks ?? []) as Array<Record<string, unknown>>;
@@ -66,6 +68,32 @@ export function StudentDashboard({ data, activeTab, onRefresh }: StudentDashboar
   const [leaveForm, setLeaveForm] = useState({ requestType: "bonafide", reason: "" });
   const [fbForm, setFbForm] = useState({ subjectId: String(subjects[0]?.id ?? "sub_cs302"), rating: 5, clarityScore: 5, comment: "" });
   const [bugForm, setBugForm] = useState({ category: "bug_bounty", title: "", description: "" });
+
+  useEffect(() => {
+    if (!udaanDirective) return;
+    if (udaanDirective.type === "PREFILL_BONAFIDE") {
+      setLeaveForm({
+        requestType: String(udaanDirective.data.requestType || "bonafide"),
+        reason: String(udaanDirective.data.reason || ""),
+      });
+      showToast("Udaan auto-filled your Bonafide / Leave form!");
+    } else if (udaanDirective.type === "PREFILL_GRIEVANCE") {
+      setGrvForm({
+        category: String(udaanDirective.data.category || "wifi"),
+        location: String(udaanDirective.data.location || "Hostel / Campus"),
+        title: String(udaanDirective.data.title || "Wi-Fi Connectivity Issue"),
+        description: String(udaanDirective.data.description || ""),
+      });
+      showToast("Udaan pre-filled your CampusCare complaint form!");
+    } else if (udaanDirective.type === "SHOW_BRAILLE") {
+      setBraillePreview({
+        title: String(udaanDirective.data.title || "Accessible Study Notes"),
+        braille: String(udaanDirective.data.braille || ""),
+      });
+    } else if (udaanDirective.type === "HIGHLIGHT_LIBRARY" && udaanDirective.data.renewed) {
+      showToast(`Udaan renewed "${String(udaanDirective.data.bookTitle || "your book")}" for +7 days!`);
+    }
+  }, [udaanDirective]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -154,7 +182,7 @@ export function StudentDashboard({ data, activeTab, onRefresh }: StudentDashboar
           )}
 
           {/* KPI Cards */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div id="student-academics-overview" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="text-xs font-medium text-slate-500">Overall Attendance</div>
               <div className="mt-1 flex items-baseline justify-between">
@@ -375,7 +403,7 @@ export function StudentDashboard({ data, activeTab, onRefresh }: StudentDashboar
               </div>
 
               {braillePreview && (
-                <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+                <div id="braille-output-panel" className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50 p-3">
                   <div className="mb-1 flex items-center justify-between">
                     <span className="text-xs font-bold text-indigo-900">Braille Output: {braillePreview.title}</span>
                     <button
@@ -570,7 +598,7 @@ export function StudentDashboard({ data, activeTab, onRefresh }: StudentDashboar
             )}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div id="library-tracker-card" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="mb-3 text-sm font-bold text-slate-900">Zero-Fine Library Tracker & New Arrivals</h3>
             <div className="mb-4 space-y-2">
               <div className="text-xs font-semibold text-slate-700">My Borrowed Books (Auto-Reminder Active)</div>
@@ -617,7 +645,7 @@ export function StudentDashboard({ data, activeTab, onRefresh }: StudentDashboar
         <div className="space-y-6">
           <div className="grid gap-6 lg:grid-cols-2">
             {/* CampusCare Grievances */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div id="campuscare-grievance-form" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-900">
                 <Wrench className="h-4 w-4 text-indigo-600" /> CampusCare (Hostel, Water, Wi-Fi, Maintenance)
               </h3>
@@ -665,7 +693,7 @@ export function StudentDashboard({ data, activeTab, onRefresh }: StudentDashboar
             </div>
 
             {/* Leave / Medical / Bonafide / NOC */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div id="campuscare-leave-form" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <h3 className="mb-3 text-sm font-bold text-slate-900">Leave, Medical, Bonafide & NOC Workflows</h3>
               <div className="mb-3 flex gap-2">
                 <select

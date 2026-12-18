@@ -2,10 +2,16 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Accessibility, AlertTriangle, Eye, Globe, Mic, PhoneCall, Send, Sparkles, Volume2, X } from "lucide-react";
+import {
+  udaanActionExecutor,
+  type UdaanDirective,
+  type UdaanStructuredResponse,
+} from "@/lib/udaanActionExecutor";
 
 interface UdaanAssistantProps {
   onNavigate: (tab: string) => void;
   onRefresh: () => void;
+  onDirective: (directive: UdaanDirective) => void;
   highContrast: boolean;
   onToggleHighContrast: () => void;
 }
@@ -31,7 +37,13 @@ const LANGUAGES = [
   },
 ];
 
-export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHighContrast }: UdaanAssistantProps) {
+export function UdaanAssistant({
+  onNavigate,
+  onRefresh,
+  onDirective,
+  highContrast,
+  onToggleHighContrast,
+}: UdaanAssistantProps) {
   const [open, setOpen] = useState(false);
   const [lang, setLang] = useState("en-IN");
   const [wakeListening, setWakeListening] = useState(false);
@@ -165,26 +177,23 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ transcript, language: lang }),
       });
-      const data = await res.json();
-      setReply(data.replyText);
+      const data = (await res.json()) as UdaanStructuredResponse;
+      setReply(data.spokenReply);
       if (Array.isArray(data.suggestions)) {
         setSuggestions(data.suggestions);
       }
 
-      if (data.command?.type === "NAVIGATE") {
-        onNavigate(data.command.tab);
-      } else if (data.command?.type === "ACTION_COMPLETED") {
-        if (data.command.tab) onNavigate(data.command.tab);
-        if (data.command.refresh) onRefresh();
-      } else if (data.command?.type === "READ_CONTENT") {
-        setBrailleOut(data.command.braille);
-      } else if (data.command?.type === "EMERGENCY_CARETAKER") {
-        setEmergencyPhone(data.command.phone);
-      }
+      udaanActionExecutor(data, {
+        onNavigate,
+        onRefresh,
+        onDirective,
+        onShowBrailleInAssistant: (braille) => setBrailleOut(braille),
+        onShowEmergency: (phone) => setEmergencyPhone(phone),
+      });
 
-      speak(data.replyText, () => {
+      speak(data.spokenReply, () => {
         if (handsFree) {
-          startCommandRecognition();
+          void startCommandRecognition();
         }
       });
     } finally {
