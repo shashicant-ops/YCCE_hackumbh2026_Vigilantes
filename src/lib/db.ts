@@ -1,0 +1,72 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+let dbInstance: DatabaseSync | null = null;
+
+export function getDbPath(): string {
+  return process.env.ERP_DB_PATH || path.join(process.cwd(), "erp.db");
+}
+
+export function getDb(): DatabaseSync {
+  if (dbInstance) return dbInstance;
+
+  const dbPath = getDbPath();
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA journal_mode = WAL;");
+  db.exec("PRAGMA foreign_keys = ON;");
+
+  const schemaPath = path.join(process.cwd(), "database", "schema.sql");
+  if (fs.existsSync(schemaPath)) {
+    const schemaSql = fs.readFileSync(schemaPath, "utf-8");
+    db.exec(schemaSql);
+  }
+
+  dbInstance = db;
+  return db;
+}
+
+export function resetDbConnection(): void {
+  if (dbInstance) {
+    dbInstance.close();
+    dbInstance = null;
+  }
+}
+
+export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    const result = fn();
+    db.exec("COMMIT;");
+    return result;
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
+}
+
+export function logAudit(
+  db: DatabaseSync,
+  params: {
+    actorUserId: string | null;
+    actorRole: string;
+    action: string;
+    resourceType: string;
+    resourceId?: string | null;
+    details?: Record<string, unknown>;
+    status?: "SUCCESS" | "DENIED" | "FAILED";
+  }
+): void {
+  db.prepare(
+    `INSERT INTO audit_logs (actor_user_id, actor_role, action, resource_type, resource_id, details_json, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    params.actorUserId,
+    params.actorRole,
+    params.action,
+    params.resourceType,
+    params.resourceId ?? null,
+    JSON.stringify(params.details ?? {}),
+    params.status ?? "SUCCESS"
+  );
+}
