@@ -3,6 +3,16 @@ import { ensureInitialized, getRequestActor } from "@/lib/apiAuth";
 import { textToBrailleUnicode } from "@/lib/braille";
 import { logAudit } from "@/lib/db";
 
+type UdaanAction =
+  | "NONE"
+  | "NAVIGATE"
+  | "CHECK_ACADEMICS"
+  | "READ_NOTES"
+  | "RENEW_LIBRARY"
+  | "FILE_GRIEVANCE"
+  | "APPLY_LEAVE"
+  | "EMERGENCY_CARETAKER";
+
 type UdaanCommand =
   | { type: "NAVIGATE"; tab: string }
   | { type: "READ_CONTENT"; title: string; content: string; braille: string }
@@ -11,12 +21,23 @@ type UdaanCommand =
   | { type: "ACTION_COMPLETED"; refresh: boolean; tab?: string }
   | { type: "NONE" };
 
+interface SarvamPlan {
+  reply: string;
+  action: UdaanAction;
+  tab?: string;
+  params?: {
+    category?: string;
+    requestType?: string;
+    reason?: string;
+  };
+  suggestions?: string[];
+}
+
 interface UdaanResponse {
   replyText: string;
   command: UdaanCommand;
   suggestions: string[];
-  provider: "sarvam-ai" | "udaan-deterministic";
-  detectedLang?: string;
+  provider: "sarvam-ai" | "udaan-fallback";
 }
 
 const DEFAULT_SUGGESTIONS = [
@@ -28,13 +49,14 @@ const DEFAULT_SUGGESTIONS = [
   "Apply for bonafide",
 ];
 
-async function askSarvamMultilingual(
-  prompt: string,
+async function understandWithSarvamAI(
+  transcript: string,
   language: string,
   contextSummary: string
-): Promise<{ reply: string; intent?: string; tab?: string; payload?: string } | null> {
+): Promise<SarvamPlan | null> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) return null;
+
   try {
     const res = await fetch("https://api.sarvam.ai/v1/chat/completions", {
       method: "POST",
@@ -47,28 +69,40 @@ async function askSarvamMultilingual(
         messages: [
           {
             role: "system",
-            content: `You are Udaan, YCCE's multilingual hands-free voice AI assistant (supports English, Hindi, Marathi, Hinglish).
-Preferred language: ${language}. Reply in the same language as the user (or preferred language). Keep responses concise (1-2 sentences) so they sound natural when spoken aloud, and always offer what they can do next.
-Student/User Context: ${contextSummary}
-Available tabs: overview, timetable, learning, growth, vault, library, campuscare, connect, map.
-Respond in JSON ONLY: {"reply": "...", "tab": "optional_tab_id_if_navigating"}`,
+            content: `You are Udaan, YCCE's intelligent multilingual voice agent (English, Hindi, Marathi, Hinglish).
+Understand the user's natural spoken intent and map it to one of the ERP actions below.
+Preferred language: ${language}. Reply in the same language the user spoke (or preferred language), concisely (1-2 natural spoken sentences), and suggest next helpful actions.
+
+User Context: ${contextSummary}
+
+Available Actions:
+- "NAVIGATE": open a website tab. Set "tab" to one of: "overview", "timetable", "learning", "growth", "vault", "library", "campuscare", "connect", "map".
+- "CHECK_ACADEMICS": user asks about attendance, marks, CGPA, backlogs, or risk status.
+- "READ_NOTES": user wants to read/listen to study notes or convert notes to Braille.
+- "RENEW_LIBRARY": user wants to renew a borrowed library book to avoid fines.
+- "FILE_GRIEVANCE": user wants to report a hostel/wifi/water/maintenance issue. Set params.category ("wifi"|"water"|"hostel"|"maintenance") and params.reason.
+- "APPLY_LEAVE": user wants to apply for leave, medical leave, bonafide, or NOC. Set params.requestType ("leave"|"medical"|"bonafide"|"noc") and params.reason.
+- "EMERGENCY_CARETAKER": user needs emergency help or wants to call caretaker.
+- "NONE": general conversation or greeting.
+
+Respond ONLY with valid JSON:
+{"reply":"...","action":"...","tab":"optional","params":{},"suggestions":["short suggestion 1","short suggestion 2","short suggestion 3"]}`,
           },
-          { role: "user", content: prompt },
+          { role: "user", content: transcript },
         ],
-        max_tokens: 260,
+        max_tokens: 320,
       }),
     });
+
     if (!res.ok) return null;
     const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
     const raw = data.choices?.[0]?.message?.content?.trim();
     if (!raw) return null;
-    try {
-      const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      const parsed = JSON.parse(cleaned) as { reply?: string; tab?: string };
-      return { reply: parsed.reply ?? raw, tab: parsed.tab };
-    } catch {
-      return { reply: raw };
-    }
+
+    const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    const parsed = JSON.parse(cleaned) as SarvamPlan;
+    if (!parsed.reply) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -85,7 +119,6 @@ export async function POST(req: NextRequest) {
     language?: string;
   };
   const transcript = (body.transcript ?? "").trim();
-  const lower = transcript.toLowerCase();
   const language = body.language ?? "en-IN";
 
   if (body.textToConvert) {
@@ -94,7 +127,7 @@ export async function POST(req: NextRequest) {
       replyText: "Converted your notes to Grade-1 Braille Unicode.",
       command: { type: "BRAILLE_CONVERT", braille },
       suggestions: DEFAULT_SUGGESTIONS,
-      provider: "udaan-deterministic",
+      provider: "udaan-fallback",
     } satisfies UdaanResponse);
   }
 
@@ -103,177 +136,134 @@ export async function POST(req: NextRequest) {
     .get(actor.userId) as { caretaker_phone: string } | undefined;
   const caretakerPhone = prefs?.caretaker_phone ?? "+91-98230-99112";
 
-  // 1. Emergency Caretaker Command (English / Hindi / Marathi)
-  if (
-    lower.includes("emergency") ||
-    lower.includes("caretaker") ||
-    lower.includes("help me") ||
-    lower.includes("madad") ||
-    lower.includes("bachao") ||
-    lower.includes("मदद")
-  ) {
-    logAudit(db, {
-      actorUserId: actor.userId,
-      actorRole: actor.role,
-      action: "UDAAN_EMERGENCY_CARETAKER",
-      resourceType: "accessibility",
-      details: { caretakerPhone, transcript },
-    });
-    return NextResponse.json({
-      replyText:
-        language === "hi-IN"
-          ? `आपातकालीन केयरटेकर अलर्ट सक्रिय हो गया है। ${caretakerPhone} पर संपर्क किया जा रहा है।`
-          : `Emergency Caretaker alert activated. Connecting to ${caretakerPhone}. Campus security has been notified.`,
-      command: {
-        type: "EMERGENCY_CARETAKER",
-        phone: caretakerPhone,
-        message: "Immediate assistance requested via Udaan Voice AI.",
-      },
-      suggestions: ["Open Campus Map", "Check my attendance"],
-      provider: "udaan-deterministic",
-    } satisfies UdaanResponse);
-  }
-
-  // 2. Voice Action: Check Attendance & Marks
-  if (
-    (lower.includes("attendance") || lower.includes("marks") || lower.includes("cgpa") || lower.includes("हाजिरी") || lower.includes("अंक")) &&
-    actor.studentId
-  ) {
-    const stu = db
-      .prepare("SELECT attendance_pct, cgpa, active_backlogs FROM students WHERE student_id = ?")
-      .get(actor.studentId) as { attendance_pct: number; cgpa: number; active_backlogs: number } | undefined;
-    if (stu) {
-      const msg =
-        language === "hi-IN"
-          ? `आपकी उपस्थिति ${stu.attendance_pct}% है, CGPA ${stu.cgpa} है, और सक्रिय बैकलॉग ${stu.active_backlogs} हैं। अब आप क्या देखना चाहेंगे — टाइमटेबल, असाइनमेंट या नोट्स?`
-          : `Your attendance is ${stu.attendance_pct}%, CGPA is ${stu.cgpa}, and active backlogs are ${stu.active_backlogs}. Would you like to check your timetable or assignments next?`;
-      return NextResponse.json({
-        replyText: msg,
-        command: { type: "NAVIGATE", tab: "overview" },
-        suggestions: ["Open my timetable", "Read my notes", "Check library books"],
-        provider: "udaan-deterministic",
-      } satisfies UdaanResponse);
-    }
-  }
-
-  // 3. Voice Action: Renew Library Book
-  if ((lower.includes("renew") || lower.includes("रिन्यू")) && actor.studentId) {
-    const brw = db
-      .prepare(
-        `SELECT lb.id, b.title FROM library_borrowings lb JOIN library_books b ON b.id = lb.book_id
-         WHERE lb.student_id = ? AND lb.returned_at IS NULL LIMIT 1`
-      )
-      .get(actor.studentId) as { id: string; title: string } | undefined;
-
-    if (brw) {
-      db.prepare("UPDATE library_borrowings SET due_date = date(due_date, '+7 days'), fine_amount = 0 WHERE id = ?").run(brw.id);
-      return NextResponse.json({
-        replyText: `Done! Renewed "${brw.title}" for 7 more days with zero fine. Anything else you want to do?`,
-        command: { type: "ACTION_COMPLETED", refresh: true, tab: "vault" },
-        suggestions: ["Open DG Vault", "Open my timetable", "File a grievance"],
-        provider: "udaan-deterministic",
-      } satisfies UdaanResponse);
-    }
-  }
-
-  // 4. Voice Action: File CampusCare Grievance
-  if (lower.includes("file") || lower.includes("complaint") || lower.includes("grievance") || lower.includes("शिकायत")) {
-    const category = lower.includes("wifi") || lower.includes("wi-fi") ? "wifi" : lower.includes("water") ? "water" : lower.includes("hostel") ? "hostel" : "maintenance";
-    const id = `grv_${Date.now()}`;
-    db.prepare(
-      `INSERT INTO grievances (id, reporter_user_id, category, title, description, location, priority, sla_hours, status)
-       VALUES (?, ?, ?, ?, ?, 'Reported via Udaan Voice AI', 'high', 24, 'open')`
-    ).run(id, actor.userId, category, `Voice Ticket (${category.toUpperCase()}): ${transcript}`, transcript);
-
-    return NextResponse.json({
-      replyText: `Your ${category} complaint has been logged with a 24-hour SLA. Opening CampusCare so you can track it. What next?`,
-      command: { type: "ACTION_COMPLETED", refresh: true, tab: "campuscare" },
-      suggestions: ["Apply for bonafide", "Open Campus Map", "Check my attendance"],
-      provider: "udaan-deterministic",
-    } satisfies UdaanResponse);
-  }
-
-  // 5. Voice Action: Apply for Leave / Bonafide / NOC
-  if ((lower.includes("apply") || lower.includes("bonafide") || lower.includes("noc") || lower.includes("leave")) && actor.studentId) {
-    const reqType = lower.includes("bonafide") ? "bonafide" : lower.includes("noc") ? "noc" : lower.includes("medical") ? "medical" : "leave";
-    const id = `lr_${Date.now()}`;
-    db.prepare(
-      `INSERT INTO leave_requests (id, student_id, request_type, reason, from_date, to_date, status)
-       VALUES (?, ?, ?, ?, date('now'), date('now', '+2 days'), 'pending')`
-    ).run(id, actor.studentId, reqType, transcript);
-
-    return NextResponse.json({
-      replyText: `Submitted your ${reqType} request to the HOD for approval. Opening CampusCare workflows. Need anything else?`,
-      command: { type: "ACTION_COMPLETED", refresh: true, tab: "campuscare" },
-      suggestions: ["Open DG Vault", "Open my timetable", "Read my notes"],
-      provider: "udaan-deterministic",
-    } satisfies UdaanResponse);
-  }
-
-  // 6. Read Notes / Braille
-  if (lower.includes("read") || lower.includes("braille") || lower.includes("padho") || lower.includes("sunao") || lower.includes("पढ़ो")) {
-    const mat = db.prepare("SELECT title, content_text FROM study_materials LIMIT 1").get() as
-      | { title: string; content_text: string }
-      | undefined;
-    if (mat) {
-      const braille = textToBrailleUnicode(mat.content_text);
-      return NextResponse.json({
-        replyText: `Reading ${mat.title}: ${mat.content_text}`,
-        command: { type: "READ_CONTENT", title: mat.title, content: mat.content_text, braille },
-        suggestions: ["Open Learning & Braille", "Open my timetable", "Check my attendance"],
-        provider: "udaan-deterministic",
-      } satisfies UdaanResponse);
-    }
-  }
-
-  // 7. Navigation Commands across all tabs
-  const navMap: Array<{ keywords: string[]; tab: string; label: string }> = [
-    { keywords: ["timetable", "schedule", "class", "टाइमटेबल"], tab: "timetable", label: "Timetable" },
-    { keywords: ["vault", "digivault", "dg vault", "document", "passport", "pass"], tab: "vault", label: "DG Vault & Campus Pass" },
-    { keywords: ["map", "campus map", "building", "navigate", "नक्शा"], tab: "map", label: "Interactive Campus Map" },
-    { keywords: ["assignment", "homework", "notes", "learning", "quiz", "असाइनमेंट"], tab: "learning", label: "Learning Hub & Braille Notes" },
-    { keywords: ["grievance", "hostel", "wifi", "water", "care"], tab: "campuscare", label: "CampusCare" },
-    { keywords: ["library", "book", "borrow", "किताब"], tab: "library", label: "Zero-Fine Library" },
-    { keywords: ["mentor", "growth", "career", "internship", "placement", "hackathon"], tab: "growth", label: "Growth & Placements" },
-    { keywords: ["connect", "senior", "peer", "community"], tab: "connect", label: "Campus Connect" },
-    { keywords: ["overview", "home", "dashboard"], tab: "overview", label: "Dashboard Overview" },
-  ];
-
-  for (const item of navMap) {
-    if (item.keywords.some((k) => lower.includes(k))) {
-      return NextResponse.json({
-        replyText: `Opening ${item.label}. What would you like to do here?`,
-        command: { type: "NAVIGATE", tab: item.tab },
-        suggestions: DEFAULT_SUGGESTIONS,
-        provider: "udaan-deterministic",
-      } satisfies UdaanResponse);
-    }
-  }
-
-  // 8. Sarvam AI Multilingual Conversational Intelligence
   const stu = actor.studentId
-    ? (db.prepare("SELECT attendance_pct, cgpa, active_backlogs FROM students WHERE student_id = ?").get(actor.studentId) as
-        | { attendance_pct: number; cgpa: number; active_backlogs: number }
-        | undefined)
+    ? (db
+        .prepare("SELECT attendance_pct, cgpa, active_backlogs FROM students WHERE student_id = ?")
+        .get(actor.studentId) as { attendance_pct: number; cgpa: number; active_backlogs: number } | undefined)
     : undefined;
-  const ctx = stu
-    ? `Attendance ${stu.attendance_pct}%, CGPA ${stu.cgpa}, Active Backlogs ${stu.active_backlogs}`
-    : `Role ${actor.role}`;
 
-  const sarvam = await askSarvamMultilingual(transcript, language, ctx);
-  if (sarvam) {
+  const ctx = stu
+    ? `Role: ${actor.role}, Attendance: ${stu.attendance_pct}%, CGPA: ${stu.cgpa}, Active Backlogs: ${stu.active_backlogs}`
+    : `Role: ${actor.role}`;
+
+  // Primary Intelligence: Sarvam AI (sarvam-105b)
+  const plan = await understandWithSarvamAI(transcript, language, ctx);
+
+  if (plan) {
+    const suggestions = plan.suggestions?.length ? plan.suggestions : DEFAULT_SUGGESTIONS;
+
+    if (plan.action === "EMERGENCY_CARETAKER") {
+      logAudit(db, {
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        action: "UDAAN_EMERGENCY_CARETAKER",
+        resourceType: "accessibility",
+        details: { caretakerPhone, transcript },
+      });
+      return NextResponse.json({
+        replyText: `${plan.reply} Caretaker number: ${caretakerPhone}.`,
+        command: { type: "EMERGENCY_CARETAKER", phone: caretakerPhone, message: plan.reply },
+        suggestions,
+        provider: "sarvam-ai",
+      } satisfies UdaanResponse);
+    }
+
+    if (plan.action === "CHECK_ACADEMICS" && stu) {
+      return NextResponse.json({
+        replyText: plan.reply,
+        command: { type: "NAVIGATE", tab: "overview" },
+        suggestions,
+        provider: "sarvam-ai",
+      } satisfies UdaanResponse);
+    }
+
+    if (plan.action === "READ_NOTES") {
+      const mat = db.prepare("SELECT title, content_text FROM study_materials LIMIT 1").get() as
+        | { title: string; content_text: string }
+        | undefined;
+      if (mat) {
+        const braille = textToBrailleUnicode(mat.content_text);
+        return NextResponse.json({
+          replyText: `${plan.reply} ${mat.title}: ${mat.content_text}`,
+          command: { type: "READ_CONTENT", title: mat.title, content: mat.content_text, braille },
+          suggestions,
+          provider: "sarvam-ai",
+        } satisfies UdaanResponse);
+      }
+    }
+
+    if (plan.action === "RENEW_LIBRARY" && actor.studentId) {
+      const brw = db
+        .prepare(
+          `SELECT lb.id, b.title FROM library_borrowings lb JOIN library_books b ON b.id = lb.book_id
+           WHERE lb.student_id = ? AND lb.returned_at IS NULL LIMIT 1`
+        )
+        .get(actor.studentId) as { id: string; title: string } | undefined;
+      if (brw) {
+        db.prepare("UPDATE library_borrowings SET due_date = date(due_date, '+7 days'), fine_amount = 0 WHERE id = ?").run(brw.id);
+        return NextResponse.json({
+          replyText: plan.reply,
+          command: { type: "ACTION_COMPLETED", refresh: true, tab: "vault" },
+          suggestions,
+          provider: "sarvam-ai",
+        } satisfies UdaanResponse);
+      }
+    }
+
+    if (plan.action === "FILE_GRIEVANCE") {
+      const category = plan.params?.category || "maintenance";
+      const id = `grv_${Date.now()}`;
+      db.prepare(
+        `INSERT INTO grievances (id, reporter_user_id, category, title, description, location, priority, sla_hours, status)
+         VALUES (?, ?, ?, ?, ?, 'Reported via Udaan Voice AI', 'high', 24, 'open')`
+      ).run(id, actor.userId, category, `Voice Ticket (${category.toUpperCase()}): ${plan.params?.reason ?? transcript}`, transcript);
+
+      return NextResponse.json({
+        replyText: plan.reply,
+        command: { type: "ACTION_COMPLETED", refresh: true, tab: "campuscare" },
+        suggestions,
+        provider: "sarvam-ai",
+      } satisfies UdaanResponse);
+    }
+
+    if (plan.action === "APPLY_LEAVE" && actor.studentId) {
+      const reqType = plan.params?.requestType || "bonafide";
+      const id = `lr_${Date.now()}`;
+      db.prepare(
+        `INSERT INTO leave_requests (id, student_id, request_type, reason, from_date, to_date, status)
+         VALUES (?, ?, ?, ?, date('now'), date('now', '+2 days'), 'pending')`
+      ).run(id, actor.studentId, reqType, plan.params?.reason ?? transcript);
+
+      return NextResponse.json({
+        replyText: plan.reply,
+        command: { type: "ACTION_COMPLETED", refresh: true, tab: "campuscare" },
+        suggestions,
+        provider: "sarvam-ai",
+      } satisfies UdaanResponse);
+    }
+
+    if (plan.action === "NAVIGATE" && plan.tab) {
+      return NextResponse.json({
+        replyText: plan.reply,
+        command: { type: "NAVIGATE", tab: plan.tab },
+        suggestions,
+        provider: "sarvam-ai",
+      } satisfies UdaanResponse);
+    }
+
     return NextResponse.json({
-      replyText: sarvam.reply,
-      command: sarvam.tab ? { type: "NAVIGATE", tab: sarvam.tab } : { type: "NONE" },
-      suggestions: DEFAULT_SUGGESTIONS,
+      replyText: plan.reply,
+      command: { type: "NONE" },
+      suggestions,
       provider: "sarvam-ai",
     } satisfies UdaanResponse);
   }
 
+  // Graceful fallback only if Sarvam AI is unreachable
   return NextResponse.json({
-    replyText: `I heard "${transcript}". You can ask me to check attendance, open your timetable, read notes in Braille, renew a library book, or file a CampusCare complaint.`,
+    replyText: `Udaan heard "${transcript}". ${ctx}. Please try again or tap one of the suggested actions.`,
     command: { type: "NONE" },
     suggestions: DEFAULT_SUGGESTIONS,
-    provider: "udaan-deterministic",
+    provider: "udaan-fallback",
   } satisfies UdaanResponse);
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Accessibility, AlertTriangle, Eye, Globe, Mic, MicOff, PhoneCall, Send, Sparkles, Volume2, X } from "lucide-react";
+import { Accessibility, AlertTriangle, Eye, Globe, Mic, PhoneCall, Send, Sparkles, Volume2, X } from "lucide-react";
 
 interface UdaanAssistantProps {
   onNavigate: (tab: string) => void;
@@ -11,15 +11,30 @@ interface UdaanAssistantProps {
 }
 
 const LANGUAGES = [
-  { code: "en-IN", label: "English (IN)", greeting: "Namaste! Which feature would you like to access today? You can say: check my attendance, open my timetable, read my notes, renew my library book, or file a Wi-Fi complaint." },
-  { code: "hi-IN", label: "हिंदी (Hindi)", greeting: "नमस्ते! आज आप कौन सी सुविधा इस्तेमाल करना चाहेंगे? आप बोल सकते हैं: मेरी हाजिरी बताओ, टाइमटेबल खोलो, नोट्स पढ़ो, या शिकायत दर्ज करो।" },
-  { code: "mr-IN", label: "मराठी (Marathi)", greeting: "नमस्कार! आज तुम्हाला कोणती सुविधा वापरायची आहे? तुम्ही म्हणू शकता: माझी उपस्थिती तपासा, वेळापत्रक उघडा, किंवा तक्रार नोंदवा." },
+  {
+    code: "en-IN",
+    label: "English (IN)",
+    greeting:
+      "Namaste! I am Udaan. Which feature would you like to access today? You can ask to check attendance, open your timetable, read notes in Braille, renew a library book, or file a complaint.",
+  },
+  {
+    code: "hi-IN",
+    label: "हिंदी (Hindi)",
+    greeting:
+      "नमस्ते! मैं उड़ान हूँ। आज आप कौन सी सुविधा इस्तेमाल करना चाहेंगे? आप मेरी हाजिरी, टाइमटेबल, नोट्स, लाइब्रेरी या शिकायत के बारे में पूछ सकते हैं।",
+  },
+  {
+    code: "mr-IN",
+    label: "मराठी (Marathi)",
+    greeting:
+      "नमस्कार! मी उडान आहे. आज तुम्हाला कोणती सुविधा वापरायची आहे? तुम्ही उपस्थिती, वेळापत्रक, नोट्स किंवा तक्रारीबद्दल विचारू शकता.",
+  },
 ];
 
 export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHighContrast }: UdaanAssistantProps) {
   const [open, setOpen] = useState(false);
   const [lang, setLang] = useState("en-IN");
-  const [wakeWordActive, setWakeWordActive] = useState(false);
+  const [wakeListening, setWakeListening] = useState(false);
   const [handsFree, setHandsFree] = useState(true);
   const [input, setInput] = useState("");
   const [listening, setListening] = useState(false);
@@ -83,7 +98,7 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
     try {
       recognition.start();
     } catch {
-      // ignore already-started errors
+      // ignore if already active
     }
   }, [lang]);
 
@@ -114,7 +129,7 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
       }
 
       speak(data.replyText, () => {
-        if (handsFree && open) {
+        if (handsFree) {
           startCommandRecognition();
         }
       });
@@ -124,7 +139,6 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
     }
   };
 
-  // Proactive conversation starter when opened
   const openAndGreet = useCallback(() => {
     setOpen(true);
     const activeLang = LANGUAGES.find((l) => l.code === lang) ?? LANGUAGES[0];
@@ -134,11 +148,16 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
     });
   }, [handsFree, lang, speak, startCommandRecognition]);
 
-  // "Hey Udaan" Continuous Wake-Word Listener
+  // Unified always-on "Hey Udaan" wake-word listener whenever website is open and dialog is closed
   useEffect(() => {
-    if (!wakeWordActive || typeof window === "undefined") {
-      wakeRecRef.current?.stop();
+    if (open || typeof window === "undefined") {
+      try {
+        wakeRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
       wakeRecRef.current = null;
+      setWakeListening(false);
       return;
     }
 
@@ -149,65 +168,79 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
 
     if (!SpeechRec) return;
 
-    const rec = new SpeechRec() as {
-      lang: string;
-      continuous: boolean;
-      interimResults: boolean;
-      onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-      onend: () => void;
-      start: () => void;
-      stop: () => void;
-    };
-    rec.lang = lang;
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.onresult = (event) => {
-      const last = event.results[event.results.length - 1][0].transcript.toLowerCase();
-      if (last.includes("hey udaan") || last.includes("hey udan") || last.includes("हे उड़ान") || last.includes("udaan")) {
-        rec.stop();
-        setWakeWordActive(false);
-        openAndGreet();
+    let cancelled = false;
+    const startWakeListener = () => {
+      if (cancelled) return;
+      const rec = new SpeechRec() as {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onstart: () => void;
+        onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+        onend: () => void;
+        onerror: () => void;
+        start: () => void;
+        stop: () => void;
+      };
+      rec.lang = lang;
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onstart = () => setWakeListening(true);
+      rec.onresult = (event) => {
+        const last = event.results[event.results.length - 1][0].transcript.toLowerCase();
+        if (last.includes("hey udaan") || last.includes("hey udan") || last.includes("हे उड़ान") || last.includes("udaan")) {
+          cancelled = true;
+          rec.stop();
+          openAndGreet();
+        }
+      };
+      rec.onend = () => {
+        setWakeListening(false);
+        if (!cancelled) {
+          setTimeout(startWakeListener, 500);
+        }
+      };
+      rec.onerror = () => {
+        setWakeListening(false);
+      };
+
+      try {
+        rec.start();
+        wakeRecRef.current = rec;
+      } catch {
+        // Browser may require one user gesture before mic starts; first click anywhere will enable it
       }
     };
-    try {
-      rec.start();
-      wakeRecRef.current = rec;
-    } catch {
-      // ignore permission/state errors
-    }
+
+    startWakeListener();
+
+    const unlockOnGesture = () => {
+      if (!wakeRecRef.current && !cancelled) startWakeListener();
+    };
+    window.addEventListener("pointerdown", unlockOnGesture, { once: true });
 
     return () => {
+      cancelled = true;
+      window.removeEventListener("pointerdown", unlockOnGesture);
       try {
-        rec.stop();
+        wakeRecRef.current?.stop();
       } catch {
         // ignore
       }
     };
-  }, [wakeWordActive, lang, openAndGreet]);
+  }, [open, lang, openAndGreet]);
 
   return (
     <>
-      <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2">
-        <button
-          onClick={() => setWakeWordActive((w) => !w)}
-          title='Enable "Hey Udaan" Wake Word Listener'
-          className={`flex items-center gap-1.5 rounded-full px-3.5 py-3 text-xs font-semibold shadow-lg transition ${
-            wakeWordActive ? "animate-pulse bg-emerald-600 text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          {wakeWordActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-          <span>{wakeWordActive ? 'Listening "Hey Udaan"...' : '"Hey Udaan" Off'}</span>
-        </button>
-
-        <button
-          onClick={() => (open ? setOpen(false) : openAndGreet())}
-          aria-label="Open Udaan Voice AI Assistant"
-          className="flex items-center gap-2 rounded-full bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xl transition hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-300"
-        >
-          <Accessibility className="h-5 w-5" />
-          <span>Udaan Voice AI</span>
-        </button>
-      </div>
+      {/* Single Unified Udaan Voice Agent Button */}
+      <button
+        onClick={() => (open ? setOpen(false) : openAndGreet())}
+        aria-label='Activate Udaan Voice AI (or say "Hey Udaan")'
+        className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-full bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xl transition hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-300"
+      >
+        <Accessibility className="h-5 w-5" />
+        <span>{wakeListening ? 'Say "Hey Udaan"' : "Udaan Voice AI"}</span>
+      </button>
 
       {open && (
         <div
@@ -250,7 +283,6 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
             </div>
           </div>
 
-          {/* Language Selector */}
           <div className="mb-2.5 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-1.5 text-xs">
             <span className="flex items-center gap-1.5 font-medium text-slate-600">
               <Globe className="h-3.5 w-3.5 text-indigo-600" /> Language
