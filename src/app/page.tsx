@@ -221,6 +221,7 @@ export default function HomePage() {
 
       <UdaanAssistant
         onNavigate={(tab) => setActiveTab(tab)}
+        onRefresh={loadAll}
         highContrast={highContrast}
         onToggleHighContrast={() => setHighContrast((h) => !h)}
       />

@@ -1,72 +1,67 @@
 "use client";
 
-import React, { useState } from "react";
-import { Accessibility, AlertTriangle, Eye, Mic, PhoneCall, Send, Volume2, X } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Accessibility, AlertTriangle, Eye, Globe, Mic, MicOff, PhoneCall, Send, Sparkles, Volume2, X } from "lucide-react";
 
 interface UdaanAssistantProps {
   onNavigate: (tab: string) => void;
+  onRefresh: () => void;
   highContrast: boolean;
   onToggleHighContrast: () => void;
 }
 
-export function UdaanAssistant({ onNavigate, highContrast, onToggleHighContrast }: UdaanAssistantProps) {
+const LANGUAGES = [
+  { code: "en-IN", label: "English (IN)", greeting: "Namaste! Which feature would you like to access today? You can say: check my attendance, open my timetable, read my notes, renew my library book, or file a Wi-Fi complaint." },
+  { code: "hi-IN", label: "हिंदी (Hindi)", greeting: "नमस्ते! आज आप कौन सी सुविधा इस्तेमाल करना चाहेंगे? आप बोल सकते हैं: मेरी हाजिरी बताओ, टाइमटेबल खोलो, नोट्स पढ़ो, या शिकायत दर्ज करो।" },
+  { code: "mr-IN", label: "मराठी (Marathi)", greeting: "नमस्कार! आज तुम्हाला कोणती सुविधा वापरायची आहे? तुम्ही म्हणू शकता: माझी उपस्थिती तपासा, वेळापत्रक उघडा, किंवा तक्रार नोंदवा." },
+];
+
+export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHighContrast }: UdaanAssistantProps) {
   const [open, setOpen] = useState(false);
+  const [lang, setLang] = useState("en-IN");
+  const [wakeWordActive, setWakeWordActive] = useState(false);
+  const [handsFree, setHandsFree] = useState(true);
   const [input, setInput] = useState("");
   const [listening, setListening] = useState(false);
-  const [reply, setReply] = useState(
-    'Namaste! I am Udaan (powered by Sarvam AI). Try saying "Open my timetable", "Read my notes", "Open Campus Map", or "Emergency caretaker".'
-  );
+  const [reply, setReply] = useState(LANGUAGES[0].greeting);
+  const [suggestions, setSuggestions] = useState<string[]>([
+    "Check my attendance & marks",
+    "Open my timetable",
+    "Read my notes in Braille",
+    "Renew my library book",
+    "File a Wi-Fi complaint",
+    "Apply for bonafide",
+  ]);
   const [brailleOut, setBrailleOut] = useState("");
   const [emergencyPhone, setEmergencyPhone] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const speak = (text: string) => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = "en-IN";
-      utter.rate = 0.98;
-      window.speechSynthesis.speak(utter);
-    }
-  };
+  const wakeRecRef = useRef<{ stop: () => void } | null>(null);
 
-  const sendCommand = async (transcript: string) => {
-    if (!transcript.trim()) return;
-    setLoading(true);
-    try {
-      const res = await fetch("/api/udaan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transcript }),
-      });
-      const data = await res.json();
-      setReply(data.replyText);
-      speak(data.replyText);
-
-      if (data.command?.type === "NAVIGATE") {
-        onNavigate(data.command.tab);
-      } else if (data.command?.type === "READ_CONTENT") {
-        setBrailleOut(data.command.braille);
-      } else if (data.command?.type === "EMERGENCY_CARETAKER") {
-        setEmergencyPhone(data.command.phone);
+  const speak = useCallback(
+    (text: string, onDone?: () => void) => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = lang;
+        utter.rate = 0.98;
+        if (onDone) utter.onend = onDone;
+        window.speechSynthesis.speak(utter);
+      } else if (onDone) {
+        onDone();
       }
-    } finally {
-      setLoading(false);
-      setInput("");
-    }
-  };
+    },
+    [lang]
+  );
 
-  const startVoiceRecognition = () => {
+  const startCommandRecognition = useCallback(() => {
     if (typeof window === "undefined") return;
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
         .SpeechRecognition ||
       (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
 
-    if (!SpeechRec) {
-      setReply("Browser microphone SpeechRecognition unavailable here; type your command below or click a quick action.");
-      return;
-    }
+    if (!SpeechRec) return;
 
     const recognition = new SpeechRec() as {
       lang: string;
@@ -76,7 +71,7 @@ export function UdaanAssistant({ onNavigate, highContrast, onToggleHighContrast 
       onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
       start: () => void;
     };
-    recognition.lang = "en-IN";
+    recognition.lang = lang;
     recognition.interimResults = false;
     recognition.onstart = () => setListening(true);
     recognition.onend = () => setListening(false);
@@ -85,25 +80,140 @@ export function UdaanAssistant({ onNavigate, highContrast, onToggleHighContrast 
       setInput(text);
       void sendCommand(text);
     };
-    recognition.start();
+    try {
+      recognition.start();
+    } catch {
+      // ignore already-started errors
+    }
+  }, [lang]);
+
+  const sendCommand = async (transcript: string) => {
+    if (!transcript.trim()) return;
+    setLoading(true);
+    try {
+      const res = await fetch("/api/udaan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcript, language: lang }),
+      });
+      const data = await res.json();
+      setReply(data.replyText);
+      if (Array.isArray(data.suggestions)) {
+        setSuggestions(data.suggestions);
+      }
+
+      if (data.command?.type === "NAVIGATE") {
+        onNavigate(data.command.tab);
+      } else if (data.command?.type === "ACTION_COMPLETED") {
+        if (data.command.tab) onNavigate(data.command.tab);
+        if (data.command.refresh) onRefresh();
+      } else if (data.command?.type === "READ_CONTENT") {
+        setBrailleOut(data.command.braille);
+      } else if (data.command?.type === "EMERGENCY_CARETAKER") {
+        setEmergencyPhone(data.command.phone);
+      }
+
+      speak(data.replyText, () => {
+        if (handsFree && open) {
+          startCommandRecognition();
+        }
+      });
+    } finally {
+      setLoading(false);
+      setInput("");
+    }
   };
+
+  // Proactive conversation starter when opened
+  const openAndGreet = useCallback(() => {
+    setOpen(true);
+    const activeLang = LANGUAGES.find((l) => l.code === lang) ?? LANGUAGES[0];
+    setReply(activeLang.greeting);
+    speak(activeLang.greeting, () => {
+      if (handsFree) startCommandRecognition();
+    });
+  }, [handsFree, lang, speak, startCommandRecognition]);
+
+  // "Hey Udaan" Continuous Wake-Word Listener
+  useEffect(() => {
+    if (!wakeWordActive || typeof window === "undefined") {
+      wakeRecRef.current?.stop();
+      wakeRecRef.current = null;
+      return;
+    }
+
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
+
+    if (!SpeechRec) return;
+
+    const rec = new SpeechRec() as {
+      lang: string;
+      continuous: boolean;
+      interimResults: boolean;
+      onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+      onend: () => void;
+      start: () => void;
+      stop: () => void;
+    };
+    rec.lang = lang;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = (event) => {
+      const last = event.results[event.results.length - 1][0].transcript.toLowerCase();
+      if (last.includes("hey udaan") || last.includes("hey udan") || last.includes("हे उड़ान") || last.includes("udaan")) {
+        rec.stop();
+        setWakeWordActive(false);
+        openAndGreet();
+      }
+    };
+    try {
+      rec.start();
+      wakeRecRef.current = rec;
+    } catch {
+      // ignore permission/state errors
+    }
+
+    return () => {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, [wakeWordActive, lang, openAndGreet]);
 
   return (
     <>
-      <button
-        onClick={() => setOpen((o) => !o)}
-        aria-label="Open Udaan Voice AI Assistant"
-        className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-full bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xl transition hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-300"
-      >
-        <Accessibility className="h-5 w-5" />
-        <span>Udaan Voice AI</span>
-      </button>
+      <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2">
+        <button
+          onClick={() => setWakeWordActive((w) => !w)}
+          title='Enable "Hey Udaan" Wake Word Listener'
+          className={`flex items-center gap-1.5 rounded-full px-3.5 py-3 text-xs font-semibold shadow-lg transition ${
+            wakeWordActive ? "animate-pulse bg-emerald-600 text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+          }`}
+        >
+          {wakeWordActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+          <span>{wakeWordActive ? 'Listening "Hey Udaan"...' : '"Hey Udaan" Off'}</span>
+        </button>
+
+        <button
+          onClick={() => (open ? setOpen(false) : openAndGreet())}
+          aria-label="Open Udaan Voice AI Assistant"
+          className="flex items-center gap-2 rounded-full bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xl transition hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-300"
+        >
+          <Accessibility className="h-5 w-5" />
+          <span>Udaan Voice AI</span>
+        </button>
+      </div>
 
       {open && (
         <div
           role="dialog"
           aria-label="Udaan Accessibility and Sarvam Voice Assistant"
-          className="fixed bottom-20 right-6 z-50 w-96 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl"
+          className="fixed bottom-20 right-6 z-50 w-[26rem] max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl"
         >
           <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
             <div className="flex items-center gap-2">
@@ -111,11 +221,20 @@ export function UdaanAssistant({ onNavigate, highContrast, onToggleHighContrast 
                 <Volume2 className="h-4 w-4" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Udaan AI Assistant</h3>
-                <p className="text-[11px] text-slate-500">Sarvam AI • Voice Navigation • Braille</p>
+                <h3 className="text-sm font-bold text-slate-900">Udaan Multilingual AI</h3>
+                <p className="text-[11px] text-slate-500">Sarvam AI • Hands-Free Voice • Braille</p>
               </div>
             </div>
             <div className="flex items-center gap-1">
+              <button
+                onClick={() => setHandsFree((h) => !h)}
+                title="Toggle Hands-Free Continuous Mic"
+                className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                  handsFree ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {handsFree ? "Hands-Free ON" : "Manual"}
+              </button>
               <button
                 onClick={onToggleHighContrast}
                 title="Toggle High Contrast Mode"
@@ -131,7 +250,25 @@ export function UdaanAssistant({ onNavigate, highContrast, onToggleHighContrast 
             </div>
           </div>
 
-          <div className="mb-3 rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
+          {/* Language Selector */}
+          <div className="mb-2.5 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-1.5 text-xs">
+            <span className="flex items-center gap-1.5 font-medium text-slate-600">
+              <Globe className="h-3.5 w-3.5 text-indigo-600" /> Language
+            </span>
+            <select
+              value={lang}
+              onChange={(e) => setLang(e.target.value)}
+              className="bg-transparent font-semibold text-slate-800 focus:outline-none"
+            >
+              {LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="mb-3 rounded-xl bg-indigo-50/60 p-3 text-xs leading-relaxed text-slate-800">
             {reply}
           </div>
 
@@ -159,16 +296,21 @@ export function UdaanAssistant({ onNavigate, highContrast, onToggleHighContrast 
             </div>
           )}
 
-          <div className="mb-3 flex flex-wrap gap-1.5">
-            {["Open my timetable", "Read my notes", "Open Campus Map", "Emergency caretaker"].map((cmd) => (
-              <button
-                key={cmd}
-                onClick={() => void sendCommand(cmd)}
-                className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
-              >
-                {cmd}
-              </button>
-            ))}
+          <div className="mb-3">
+            <div className="mb-1.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <Sparkles className="h-3 w-3 text-indigo-500" /> Suggested Frequent Actions (Say or Tap)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {suggestions.map((cmd) => (
+                <button
+                  key={cmd}
+                  onClick={() => void sendCommand(cmd)}
+                  className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
+                >
+                  {cmd}
+                </button>
+              ))}
+            </div>
           </div>
 
           <form
@@ -180,7 +322,7 @@ export function UdaanAssistant({ onNavigate, highContrast, onToggleHighContrast 
           >
             <button
               type="button"
-              onClick={startVoiceRecognition}
+              onClick={startCommandRecognition}
               className={`rounded-xl p-2.5 transition ${
                 listening ? "animate-pulse bg-rose-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
@@ -191,7 +333,7 @@ export function UdaanAssistant({ onNavigate, highContrast, onToggleHighContrast 
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Speak or type a command..."
+              placeholder="Speak or type in English / Hindi / Marathi..."
               className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
             />
             <button
