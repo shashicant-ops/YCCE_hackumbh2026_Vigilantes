@@ -11,7 +11,7 @@ from alembic import context
 
 from app.db.session import Base
 from app.core.config import settings
-# from app.db import models  # noqa: F401 — uncomment once models.py exists (Task 4)
+from app.db import models  # noqa: F401 — uncomment once models.py exists (Task 4)
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
