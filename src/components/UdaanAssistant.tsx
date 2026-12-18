@@ -52,6 +52,8 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
   const [loading, setLoading] = useState(false);
 
   const wakeRecRef = useRef<{ stop: () => void } | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const speak = useCallback(
     (text: string, onDone?: () => void) => {
@@ -69,8 +71,60 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
     [lang]
   );
 
-  const startCommandRecognition = useCallback(() => {
+  const startCommandRecognition = useCallback(async () => {
     if (typeof window === "undefined") return;
+
+    // If already recording via Saaras:v4, stop early and transcribe
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+      mediaRecorderRef.current.stop();
+      if (recordTimerRef.current) clearTimeout(recordTimerRef.current);
+      return;
+    }
+
+    if (navigator.mediaDevices && typeof MediaRecorder !== "undefined") {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const recorder = new MediaRecorder(stream);
+        const chunks: BlobPart[] = [];
+
+        recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) chunks.push(e.data);
+        };
+
+        recorder.onstop = async () => {
+          setListening(false);
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+          if (blob.size < 500) return;
+
+          setLoading(true);
+          try {
+            const fd = new FormData();
+            fd.append("audio", blob, "audio.webm");
+            fd.append("language_code", lang);
+            const sttRes = await fetch("/api/udaan/stt", { method: "POST", body: fd });
+            const sttJson = (await sttRes.json()) as { transcript?: string };
+            if (sttJson.transcript?.trim()) {
+              setInput(sttJson.transcript);
+              await sendCommand(sttJson.transcript);
+            }
+          } finally {
+            setLoading(false);
+          }
+        };
+
+        mediaRecorderRef.current = recorder;
+        setListening(true);
+        recorder.start();
+        recordTimerRef.current = setTimeout(() => {
+          if (recorder.state === "recording") recorder.stop();
+        }, 5500);
+        return;
+      } catch {
+        // Fall through to browser SpeechRecognition if mic stream unavailable
+      }
+    }
+
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
         .SpeechRecognition ||
@@ -255,7 +309,7 @@ export function UdaanAssistant({ onNavigate, onRefresh, highContrast, onToggleHi
               </div>
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Udaan Multilingual AI</h3>
-                <p className="text-[11px] text-slate-500">Sarvam AI • Hands-Free Voice • Braille</p>
+                <p className="text-[11px] text-slate-500">Sarvam saaras:v4 + sarvam-105b • Braille</p>
               </div>
             </div>
             <div className="flex items-center gap-1">
