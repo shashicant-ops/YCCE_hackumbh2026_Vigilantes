@@ -1,15 +1,7 @@
-import { AppLayout } from './layouts/AppLayout'
+import { LoginPage } from './pages/LoginPage'
 
 function App() {
-  return (
-    <AppLayout>
-      <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center">
-        <h1 className="text-4xl font-bold tracking-tight text-slate-900">
-          UDAAN
-        </h1>
-      </div>
-    </AppLayout>
-  )
+  return <LoginPage />
 }
 
 export default App
