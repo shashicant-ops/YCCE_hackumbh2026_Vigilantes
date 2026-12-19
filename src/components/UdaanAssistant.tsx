@@ -4,7 +4,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Accessibility, AlertTriangle, Eye, Globe, Mic, MicOff, PhoneCall, Send, Sparkles, Volume2, X } from "lucide-react";
 import { convertBlobToWav16k } from "@/lib/audioWav";
 import {
+  dispatchReactInputValue,
   udaanActionExecutor,
+  type PendingFormFill,
   type UdaanDirective,
   type UdaanStructuredResponse,
 } from "@/lib/udaanActionExecutor";
@@ -65,10 +67,12 @@ export function UdaanAssistant({
   ]);
   const [brailleOut, setBrailleOut] = useState("");
   const [emergencyPhone, setEmergencyPhone] = useState<string | null>(null);
+  const [pendingFormFill, setPendingFormFill] = useState<PendingFormFill | null>(null);
   const [loading, setLoading] = useState(false);
 
   const openRef = useRef(open);
   const handsFreeRef = useRef(handsFree);
+  const pendingFormRef = useRef<PendingFormFill | null>(null);
   const isSpeakingRef = useRef(false);
   const wakeRecRef = useRef<{ stop: () => void } | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -86,6 +90,10 @@ export function UdaanAssistant({
   useEffect(() => {
     handsFreeRef.current = handsFree;
   }, [handsFree]);
+
+  useEffect(() => {
+    pendingFormRef.current = pendingFormFill;
+  }, [pendingFormFill]);
 
   const cleanupRecording = useCallback(() => {
     if (vadIntervalRef.current) {
@@ -145,7 +153,59 @@ export function UdaanAssistant({
 
   const sendCommand = useCallback(
     async (transcript: string) => {
-      if (!transcript.trim()) return;
+      const cleanedText = transcript.trim();
+      if (!cleanedText) return;
+
+      // Conversational Form Auto-Fill: if a form is waiting for an empty field, fill it directly!
+      const activeForm = pendingFormRef.current;
+      if (activeForm) {
+        const field = activeForm.fields[activeForm.currentIndex];
+        if (field) {
+          console.log(`[FormAutoFill] Filling ${activeForm.formType}.${field.key} (#${field.elementId}) = "${cleanedText}"`);
+          dispatchReactInputValue(field.elementId, cleanedText);
+          onDirective({
+            id: Date.now(),
+            type: "FILL_FORM_FIELD",
+            data: {
+              formType: activeForm.formType,
+              key: field.key,
+              value: cleanedText,
+            },
+          });
+
+          const nextIndex = activeForm.currentIndex + 1;
+          if (nextIndex < activeForm.fields.length) {
+            const nextField = activeForm.fields[nextIndex];
+            const updated: PendingFormFill = { ...activeForm, currentIndex: nextIndex };
+            setPendingFormFill(updated);
+            pendingFormRef.current = updated;
+
+            const askNext = `Got it, filled ${field.label}. ${nextField.question}`;
+            setReply(askNext);
+            setInput("");
+            speak(askNext, () => {
+              if (handsFreeRef.current && openRef.current) {
+                void startRecRef.current();
+              }
+            });
+            return;
+          }
+
+          // All missing fields completed!
+          setPendingFormFill(null);
+          pendingFormRef.current = null;
+          const doneMsg = `All set! I've filled ${field.label} as "${cleanedText}". Please review the form and click submit when ready.`;
+          setReply(doneMsg);
+          setInput("");
+          speak(doneMsg, () => {
+            if (handsFreeRef.current && openRef.current) {
+              void startRecRef.current();
+            }
+          });
+          return;
+        }
+      }
+
       setLoading(true);
       setMicStatus("processing");
       setMicError(null);
@@ -154,21 +214,27 @@ export function UdaanAssistant({
         const res = await fetch("/api/udaan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ transcript, language: lang }),
+          body: JSON.stringify({ transcript: cleanedText, language: lang }),
         });
         const data = (await res.json()) as UdaanStructuredResponse;
+        console.log(`[IntentMatch] Client received intent=${data.intent} route=${data.route ?? "-"} provider=${data.provider}`);
         setReply(data.spokenReply);
         if (Array.isArray(data.suggestions)) {
           setSuggestions(data.suggestions);
         }
 
-        udaanActionExecutor(data, {
+        const { pendingFormFill: nextForm } = udaanActionExecutor(data, {
           onNavigate,
           onRefresh,
           onDirective,
           onShowBrailleInAssistant: (braille) => setBrailleOut(braille),
           onShowEmergency: (phone) => setEmergencyPhone(phone),
         });
+
+        if (nextForm) {
+          setPendingFormFill(nextForm);
+          pendingFormRef.current = nextForm;
+        }
 
         speak(data.spokenReply, () => {
           if (handsFreeRef.current && openRef.current) {
@@ -376,9 +442,15 @@ export function UdaanAssistant({
     });
   }, [lang, speak]);
 
-  // Unified always-on "Hey Udaan" wake-word listener whenever website is open and dialog is closed
+  // Unified passive "Hey Udaan" wake-word listener whenever command mic is idle and not speaking
   useEffect(() => {
-    if (open || typeof window === "undefined") {
+    const shouldListenForWakeWord =
+      typeof window !== "undefined" &&
+      micStatus === "idle" &&
+      !isSpeakingRef.current &&
+      (!open || !handsFree);
+
+    if (!shouldListenForWakeWord) {
       try {
         wakeRecRef.current?.stop();
       } catch {
@@ -396,9 +468,11 @@ export function UdaanAssistant({
 
     if (!SpeechRec) return;
 
+    const WAKE_REGEX = /\b(hey\s+udaan|hey\s+udan|hey\s+uda|hay\s+udaan|udaan|udan|हे\s*उड़ान)\b/i;
+
     let cancelled = false;
     const startWakeListener = () => {
-      if (cancelled) return;
+      if (cancelled || isSpeakingRef.current) return;
       const rec = new SpeechRec() as {
         lang: string;
         continuous: boolean;
@@ -413,19 +487,42 @@ export function UdaanAssistant({
       rec.lang = lang;
       rec.continuous = true;
       rec.interimResults = true;
-      rec.onstart = () => setWakeListening(true);
+      rec.onstart = () => {
+        console.log("[WakeWord] Passive listener active");
+        setWakeListening(true);
+      };
       rec.onresult = (event) => {
-        const last = event.results[event.results.length - 1][0].transcript.toLowerCase();
-        if (last.includes("hey udaan") || last.includes("hey udan") || last.includes("हे उड़ान") || last.includes("udaan")) {
+        if (isSpeakingRef.current) return;
+        const lastResult = event.results[event.results.length - 1];
+        const rawTranscript = lastResult[0].transcript.trim();
+        const match = rawTranscript.match(WAKE_REGEX);
+        if (match) {
+          console.log(`[WakeWord] Triggered by: "${rawTranscript}"`);
           cancelled = true;
-          rec.stop();
-          openAndGreet();
+          try {
+            rec.stop();
+          } catch {
+            // ignore
+          }
+          setWakeListening(false);
+
+          const trailing = rawTranscript.slice((match.index ?? 0) + match[0].length).trim();
+          if (trailing.length > 2) {
+            // Same-sentence command, e.g. "Hey Udaan open time table"
+            console.log(`[WakeWord] Executing same-sentence command: "${trailing}"`);
+            setOpen(true);
+            openRef.current = true;
+            setMicError(null);
+            void sendCommand(trailing);
+          } else {
+            openAndGreet();
+          }
         }
       };
       rec.onend = () => {
         setWakeListening(false);
-        if (!cancelled) {
-          setTimeout(startWakeListener, 500);
+        if (!cancelled && !isSpeakingRef.current) {
+          setTimeout(startWakeListener, 450);
         }
       };
       rec.onerror = () => {
@@ -455,8 +552,9 @@ export function UdaanAssistant({
       } catch {
         // ignore
       }
+      wakeRecRef.current = null;
     };
-  }, [open, lang, openAndGreet]);
+  }, [open, handsFree, micStatus, lang, openAndGreet, sendCommand]);
 
   const statusLabel =
     micStatus === "listening"

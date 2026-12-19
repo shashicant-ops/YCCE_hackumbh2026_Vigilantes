@@ -76,15 +76,27 @@ export function StudentDashboard({ data, activeTab, onRefresh, udaanDirective }:
         requestType: String(udaanDirective.data.requestType || "bonafide"),
         reason: String(udaanDirective.data.reason || ""),
       });
-      showToast("Udaan auto-filled your Bonafide / Leave form!");
+      showToast("Udaan opened Bonafide / Leave form with your profile!");
     } else if (udaanDirective.type === "PREFILL_GRIEVANCE") {
       setGrvForm({
         category: String(udaanDirective.data.category || "wifi"),
-        location: String(udaanDirective.data.location || "Hostel / Campus"),
-        title: String(udaanDirective.data.title || "Wi-Fi Connectivity Issue"),
+        location: String(udaanDirective.data.location || ""),
+        title: String(udaanDirective.data.title || ""),
         description: String(udaanDirective.data.description || ""),
       });
-      showToast("Udaan pre-filled your CampusCare complaint form!");
+      showToast("Udaan opened CampusCare complaint form!");
+    } else if (udaanDirective.type === "FILL_FORM_FIELD") {
+      const formType = String(udaanDirective.data.formType || "");
+      const key = String(udaanDirective.data.key || "");
+      const val = String(udaanDirective.data.value || "");
+      if (formType === "bonafide" && key === "reason") {
+        setLeaveForm((prev) => ({ ...prev, reason: val }));
+        showToast("Udaan filled Purpose / Reason!");
+      } else if (formType === "grievance") {
+        if (key === "location") setGrvForm((prev) => ({ ...prev, location: val }));
+        if (key === "title") setGrvForm((prev) => ({ ...prev, title: val }));
+        showToast(`Udaan filled ${key}!`);
+      }
     } else if (udaanDirective.type === "SHOW_BRAILLE") {
       setBraillePreview({
         title: String(udaanDirective.data.title || "Accessible Study Notes"),
@@ -651,6 +663,7 @@ export function StudentDashboard({ data, activeTab, onRefresh, udaanDirective }:
               </h3>
               <div className="mb-3 grid gap-2 sm:grid-cols-2">
                 <select
+                  id="grievance-category"
                   value={grvForm.category}
                   onChange={(e) => setGrvForm({ ...grvForm, category: e.target.value })}
                   className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
@@ -661,12 +674,14 @@ export function StudentDashboard({ data, activeTab, onRefresh, udaanDirective }:
                   <option value="maintenance">Maintenance</option>
                 </select>
                 <input
+                  id="grievance-location"
                   placeholder="Location (e.g. Hostel B-304)"
                   value={grvForm.location}
                   onChange={(e) => setGrvForm({ ...grvForm, location: e.target.value })}
                   className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
                 />
                 <input
+                  id="grievance-title"
                   placeholder="Issue title"
                   value={grvForm.title}
                   onChange={(e) => setGrvForm({ ...grvForm, title: e.target.value })}
@@ -694,9 +709,15 @@ export function StudentDashboard({ data, activeTab, onRefresh, udaanDirective }:
 
             {/* Leave / Medical / Bonafide / NOC */}
             <div id="campuscare-leave-form" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h3 className="mb-3 text-sm font-bold text-slate-900">Leave, Medical, Bonafide & NOC Workflows</h3>
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900">Leave, Medical, Bonafide & NOC Workflows</h3>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                  {String(student.roll_number)} • {String(student.dept_code)}
+                </span>
+              </div>
               <div className="mb-3 flex gap-2">
                 <select
+                  id="bonafide-request-type"
                   value={leaveForm.requestType}
                   onChange={(e) => setLeaveForm({ ...leaveForm, requestType: e.target.value })}
                   className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
@@ -707,6 +728,7 @@ export function StudentDashboard({ data, activeTab, onRefresh, udaanDirective }:
                   <option value="leave">General Leave</option>
                 </select>
                 <input
+                  id="bonafide-reason"
                   placeholder="Reason / Purpose..."
                   value={leaveForm.reason}
                   onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}

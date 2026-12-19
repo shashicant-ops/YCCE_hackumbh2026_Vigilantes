@@ -28,6 +28,18 @@ function levenshtein(a: string, b: string): number {
   return dp[m][n];
 }
 
+function normalizeSpeechText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/\btime\s+table\b/g, "timetable")
+    .replace(/\bcampus\s+care\b/g, "campuscare")
+    .replace(/\bcampus\s+map\b/g, "campusmap")
+    .replace(/\bdigi\s+locker\b/g, "digilocker")
+    .replace(/\bdigi\s+vault\b/g, "digivault")
+    .replace(/\bdg\s+vault\b/g, "dgvault")
+    .trim();
+}
+
 function hasFuzzyToken(text: string, targets: string[], maxDist = 2): boolean {
   const words = text
     .toLowerCase()
@@ -82,15 +94,19 @@ Preferred language: ${language}. Write "spokenReply" in the same language the us
 User Context: ${studentContext}
 
 Valid intents & routes:
-1. "APPLY_BONAFIDE" (route: "campuscare") — user wants bonafide certificate, NOC, medical leave, or leave application. Put requestType ("bonafide"|"noc"|"medical"|"leave") and reason in payload.
+1. "APPLY_BONAFIDE" (route: "campuscare") — user wants bonafide certificate, NOC, medical leave, or leave application. Put requestType ("bonafide"|"noc"|"medical"|"leave") and reason (ONLY if user explicitly stated a reason, else omit) in payload.
 2. "CHECK_ATTENDANCE_MARKS" (route: "overview") — user asks about attendance, marks, CGPA, backlogs, risk, or academic performance.
-3. "OPEN_TIMETABLE" (route: "timetable") — user asks about class schedule, lectures, timetable, or rooms.
+3. "OPEN_TIMETABLE" (route: "timetable") — user asks about "timetable", "time table", class schedule, lectures, or rooms. NEVER route timetable to vault/library.
 4. "READ_NOTES_BRAILLE" (route: "learning") — user wants to read/listen to notes, assignments, or convert notes to Braille.
 5. "RENEW_LIBRARY_BOOK" (route: "vault") — user asks about library books, due date, fine, or renewing a book.
-6. "FILE_WIFI_COMPLAINT" (route: "campuscare") — user wants to report Wi-Fi, hostel, water, or maintenance issue. Put category ("wifi"|"water"|"hostel"|"maintenance"), location, and title in payload.
+6. "FILE_WIFI_COMPLAINT" (route: "campuscare") — user wants to report Wi-Fi, hostel, water, or maintenance issue. Put category ("wifi"|"water"|"hostel"|"maintenance"), and location/title ONLY if explicitly stated.
 7. "EMERGENCY_CARETAKER" — user needs emergency help or caretaker call.
-8. "NAVIGATE" — user wants to open another page: route in ["overview","timetable","learning","growth","vault","campuscare","map"].
-9. "GENERAL_QUERY" — general campus question or ambiguous request. If ambiguous, set needsClarification: true and ask a brief clarifying question with 3 helpful suggestions.
+8. "NAVIGATE" — user wants to open a page:
+   - "campus care" / "campuscare" -> route: "campuscare" (NEVER "map")
+   - "campus map" / "map" -> route: "map"
+   - "digilocker" / "digivault" / "library" -> route: "vault"
+   - other routes: "overview", "timetable", "learning", "growth"
+9. "GENERAL_QUERY" — general campus question or ambiguous request. Never trigger a route on generic verbs alone ("open", "show", "go to").
 
 Respond ONLY with strict JSON:
 {"intent":"...","route":"...","payload":{},"spokenReply":"...","suggestions":["...","...","..."],"needsClarification":false}`,
@@ -114,7 +130,7 @@ Respond ONLY with strict JSON:
 }
 
 function fuzzyResolveIntent(transcript: string, language: string): SarvamRawPlan {
-  const lower = transcript.toLowerCase();
+  const lower = normalizeSpeechText(transcript);
 
   if (hasFuzzyToken(lower, ["emergency", "caretaker", "madad", "bachao", "मदद", "सहायता"], 1)) {
     return {
@@ -127,6 +143,21 @@ function fuzzyResolveIntent(transcript: string, language: string): SarvamRawPlan
     };
   }
 
+  // Specific multi-word / compound phrases FIRST:
+  // 1. Timetable ("timetable" / "time table" / "schedule") BEFORE vault/library
+  if (hasFuzzyToken(lower, ["timetable", "timetble", "schedule", "lecture", "टाइमटेबल", "वेळापत्रक"], 2)) {
+    return {
+      intent: "OPEN_TIMETABLE",
+      route: "timetable",
+      spokenReply:
+        language === "hi-IN"
+          ? "आपका साप्ताहिक टाइमटेबल खोल दिया गया है।"
+          : "Opening your conflict-free weekly timetable now.",
+      suggestions: ["Check my attendance & marks", "Read my notes in Braille", "Open Campus Map"],
+    };
+  }
+
+  // 2. Bonafide / NOC / Leave BEFORE generic campuscare
   if (hasFuzzyToken(lower, ["bonafide", "bonafied", "certificate", "noc", "leave", "chutti", "बोनाफाइड", "छुट्टी"], 2)) {
     const requestType = lower.includes("noc")
       ? "noc"
@@ -141,29 +172,52 @@ function fuzzyResolveIntent(transcript: string, language: string): SarvamRawPlan
       payload: { requestType },
       spokenReply:
         language === "hi-IN"
-          ? "मैंने आपका बोनाफाइड और लीव फॉर्म आपकी प्रोफ़ाइल के साथ भरकर खोल दिया है। कृपया जाँच कर सबमिट करें।"
-          : `I've opened the ${requestType} form and auto-filled your student details. Review and click Apply whenever ready!`,
-      suggestions: ["Open DG Vault", "Check my attendance & marks", "Open my timetable"],
+          ? "मैंने आपका बोनाफाइड फॉर्म खोल दिया है। इसके लिए आपका उद्देश्य क्या है?"
+          : `I've opened the ${requestType} form for you. What is the purpose for your ${requestType} certificate?`,
+      suggestions: ["Scholarship verification", "Passport / Visa", "Bank account opening"],
     };
   }
 
-  if (hasFuzzyToken(lower, ["wifi", "wi-fi", "waifi", "internet", "complaint", "grievance", "hostel", "water", "शिकायत", "तक्रार"], 2)) {
-    const category = lower.includes("water") || lower.includes("pani")
-      ? "water"
-      : lower.includes("hostel")
-        ? "hostel"
-        : lower.includes("maint")
-          ? "maintenance"
-          : "wifi";
+  // 3. CampusCare / Grievances BEFORE Campus Map (never route "campus care" to map!)
+  if (lower.includes("campuscare") || hasFuzzyToken(lower, ["wifi", "wi-fi", "waifi", "internet", "complaint", "grievance", "hostel", "water", "शिकायत", "तक्रार"], 2)) {
+    const isExplicitComplaint = hasFuzzyToken(lower, ["wifi", "wi-fi", "waifi", "internet", "complaint", "grievance", "hostel", "water", "शिकायत", "तक्रार"], 2);
+    if (isExplicitComplaint) {
+      const category = lower.includes("water") || lower.includes("pani")
+        ? "water"
+        : lower.includes("hostel")
+          ? "hostel"
+          : lower.includes("maint")
+            ? "maintenance"
+            : "wifi";
+      return {
+        intent: "FILE_WIFI_COMPLAINT",
+        route: "campuscare",
+        payload: { category },
+        spokenReply:
+          language === "hi-IN"
+            ? `मैंने ${category} शिकायत फॉर्म खोल दिया है। यह समस्या किस स्थान या हॉस्टल रूम में है?`
+            : `I've opened the CampusCare ${category} complaint form. Which location or hostel room is this issue in?`,
+        suggestions: ["Hostel Block B - 304", "Academic Block A", "Central Library"],
+      };
+    }
     return {
-      intent: "FILE_WIFI_COMPLAINT",
+      intent: "NAVIGATE",
       route: "campuscare",
-      payload: { category },
       spokenReply:
         language === "hi-IN"
-          ? `मैंने ${category} शिकायत फॉर्म आपकी जानकारी के साथ खोल दिया है।`
-          : `I've opened the CampusCare ${category} complaint form with your profile pre-filled. Just add or confirm the location and submit.`,
-      suggestions: ["Apply for bonafide certificate", "Open Campus Map", "Check my attendance & marks"],
+          ? "कैंपस केयर खोल दिया गया है।"
+          : "Opening CampusCare for grievances, leave, and bonafide workflows.",
+      suggestions: ["File a Wi-Fi complaint", "Apply for bonafide certificate"],
+    };
+  }
+
+  // 4. Campus Map (only explicit "campusmap" or "map", NEVER bare "campus")
+  if (lower.includes("campusmap") || hasFuzzyToken(lower, ["map", "navigate", "नक्शा"], 1)) {
+    return {
+      intent: "NAVIGATE",
+      route: "map",
+      spokenReply: "Opening the interactive YCCE Campus Map.",
+      suggestions: ["Open my timetable", "Open CampusCare"],
     };
   }
 
@@ -173,18 +227,6 @@ function fuzzyResolveIntent(transcript: string, language: string): SarvamRawPlan
       route: "overview",
       spokenReply: "Here is your academic overview with attendance, CGPA, and backlog details.",
       suggestions: ["Open my timetable", "Read my notes in Braille", "Renew my library book"],
-    };
-  }
-
-  if (hasFuzzyToken(lower, ["timetable", "timetble", "schedule", "lecture", "class", "टाइमटेबल", "वेळापत्रक"], 2)) {
-    return {
-      intent: "OPEN_TIMETABLE",
-      route: "timetable",
-      spokenReply:
-        language === "hi-IN"
-          ? "आपका साप्ताहिक टाइमटेबल खोल दिया गया है।"
-          : "Opening your conflict-free weekly timetable now.",
-      suggestions: ["Check my attendance & marks", "Read my notes in Braille", "Open Campus Map"],
     };
   }
 
@@ -206,16 +248,7 @@ function fuzzyResolveIntent(transcript: string, language: string): SarvamRawPlan
     };
   }
 
-  if (hasFuzzyToken(lower, ["map", "campus", "building", "navigate", "नक्शा"], 2)) {
-    return {
-      intent: "NAVIGATE",
-      route: "map",
-      spokenReply: "Opening the interactive YCCE Campus Map.",
-      suggestions: ["Open my timetable", "File a Wi-Fi complaint"],
-    };
-  }
-
-  if (hasFuzzyToken(lower, ["vault", "digivault", "passport", "document"], 2)) {
+  if (hasFuzzyToken(lower, ["digilocker", "digivault", "dgvault", "vault", "passport", "document"], 2)) {
     return {
       intent: "NAVIGATE",
       route: "vault",
@@ -239,7 +272,7 @@ function fuzzyResolveIntent(transcript: string, language: string): SarvamRawPlan
     spokenReply:
       language === "hi-IN"
         ? "मैं आपकी मदद करने के लिए तैयार हूँ! क्या आप अपनी हाजिरी देखना चाहते हैं, टाइमटेबल खोलना चाहते हैं, या बोनाफाइड के लिए आवेदन करना चाहते हैं?"
-        : "I'd love to help! Would you like me to check your attendance, open your timetable, apply for a bonafide certificate, or file a Wi-Fi complaint?",
+        : "I'd love to help! Would you like me to check your attendance, open your timetable, apply for a bonafide certificate, or open CampusCare?",
     suggestions: DEFAULT_SUGGESTIONS.slice(0, 4),
   };
 }
@@ -302,21 +335,33 @@ export async function POST(req: NextRequest) {
     : `Name: ${user?.full_name ?? "YCCE User"}, Role: ${actor.role}`;
 
   // 1. Primary LLM Intent Extraction via Sarvam AI (sarvam-105b)
+  const normalizedTranscript = normalizeSpeechText(transcript);
   const sarvamPlan = await extractIntentWithSarvam(transcript, language, studentContext);
-  // 2. Local Fuzzy Fallback if Sarvam AI unavailable or returned GENERAL_QUERY on a typo
+  // 2. Local Fuzzy Fallback if Sarvam AI unavailable or returned GENERAL_QUERY on a known phrase
   const fuzzyPlan = fuzzyResolveIntent(transcript, language);
 
-  const chosenPlan: SarvamRawPlan =
-    sarvamPlan && sarvamPlan.intent && !(sarvamPlan.intent === "GENERAL_QUERY" && fuzzyPlan.intent !== "GENERAL_QUERY")
-      ? sarvamPlan
-      : fuzzyPlan;
+  // Enforce deterministic priority for explicit multi-word routes ("timetable", "campuscare") if LLM misroutes
+  const isExplicitTimetable = normalizedTranscript.includes("timetable");
+  const isExplicitCampusCare = normalizedTranscript.includes("campuscare");
 
-  const provider: "sarvam-ai" | "udaan-fuzzy" = sarvamPlan ? "sarvam-ai" : "udaan-fuzzy";
+  const chosenPlan: SarvamRawPlan =
+    isExplicitTimetable || isExplicitCampusCare
+      ? fuzzyPlan
+      : sarvamPlan && sarvamPlan.intent && !(sarvamPlan.intent === "GENERAL_QUERY" && fuzzyPlan.intent !== "GENERAL_QUERY")
+        ? sarvamPlan
+        : fuzzyPlan;
+
+  const provider: "sarvam-ai" | "udaan-fuzzy" =
+    chosenPlan === sarvamPlan && sarvamPlan ? "sarvam-ai" : "udaan-fuzzy";
   const intent: UdaanActionId = chosenPlan.intent ?? "GENERAL_QUERY";
   const payload: Record<string, unknown> = { ...(chosenPlan.payload ?? {}) };
   let route = chosenPlan.route;
   let spokenReply = chosenPlan.spokenReply || fuzzyPlan.spokenReply || "How can I assist you next?";
   const suggestions = chosenPlan.suggestions?.length ? chosenPlan.suggestions : DEFAULT_SUGGESTIONS.slice(0, 4);
+
+  console.log(
+    `[IntentMatch] raw="${transcript}" normalized="${normalizedTranscript}" sarvam=${sarvamPlan?.intent ?? "none"}(${sarvamPlan?.route ?? "-"}) fuzzy=${fuzzyPlan.intent}(${fuzzyPlan.route ?? "-"}) -> final=${intent}(${route ?? "-"})`
+  );
 
   // Enrich payload & execute safe server-side data operations per intent
   if (intent === "APPLY_BONAFIDE") {
@@ -325,18 +370,13 @@ export async function POST(req: NextRequest) {
     payload.rollNumber = stu?.roll_number ?? "";
     payload.department = stu?.dept_code ?? "CSE";
     payload.requestType = payload.requestType || "bonafide";
-    payload.reason =
-      payload.reason ||
-      `Bonafide Certificate for ${payload.studentName} (Roll ${payload.rollNumber}, ${payload.department})`;
+    // Leave payload.reason empty unless user explicitly provided it so conversational auto-fill asks for it!
   } else if (intent === "FILE_WIFI_COMPLAINT") {
     route = route || "campuscare";
     payload.studentName = user?.full_name ?? "YCCE Student";
     payload.rollNumber = stu?.roll_number ?? "";
     payload.category = payload.category || "wifi";
-    payload.location = payload.location || "Hostel / Campus";
-    payload.title =
-      payload.title ||
-      `Wi-Fi Issue (${payload.studentName} - ${payload.rollNumber || "YCCE"})`;
+    // Leave location/title empty unless user explicitly provided them so conversational auto-fill asks for them!
   } else if (intent === "CHECK_ATTENDANCE_MARKS") {
     route = route || "overview";
     if (stu) {
