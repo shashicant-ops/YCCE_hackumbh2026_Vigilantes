@@ -68,11 +68,13 @@ export function UdaanAssistant({
   const [brailleOut, setBrailleOut] = useState("");
   const [emergencyPhone, setEmergencyPhone] = useState<string | null>(null);
   const [pendingFormFill, setPendingFormFill] = useState<PendingFormFill | null>(null);
+  const [awaitingSubmitConfirmation, setAwaitingSubmitConfirmation] = useState<"bonafide" | "grievance" | null>(null);
   const [loading, setLoading] = useState(false);
 
   const openRef = useRef(open);
   const handsFreeRef = useRef(handsFree);
   const pendingFormRef = useRef<PendingFormFill | null>(null);
+  const awaitingSubmitRef = useRef<"bonafide" | "grievance" | null>(null);
   const isSpeakingRef = useRef(false);
   const wakeRecRef = useRef<{ stop: () => void } | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -94,6 +96,10 @@ export function UdaanAssistant({
   useEffect(() => {
     pendingFormRef.current = pendingFormFill;
   }, [pendingFormFill]);
+
+  useEffect(() => {
+    awaitingSubmitRef.current = awaitingSubmitConfirmation;
+  }, [awaitingSubmitConfirmation]);
 
   const cleanupRecording = useCallback(() => {
     if (vadIntervalRef.current) {
@@ -156,6 +162,60 @@ export function UdaanAssistant({
       const cleanedText = transcript.trim();
       if (!cleanedText) return;
 
+      // Final Form Verification & Submit Confirmation Step
+      const pendingSubmitForm = awaitingSubmitRef.current;
+      if (pendingSubmitForm) {
+        const lowerConfirm = cleanedText.toLowerCase();
+        const isConfirm = /\b(submit|submit it|submitted|submited|yes|yes submit|confirm|proceed|done)\b/i.test(lowerConfirm) ||
+          lowerConfirm.includes("सबमिट") ||
+          lowerConfirm.includes("हां") ||
+          lowerConfirm.includes("हो");
+        const isCancel = /\b(cancel|no|stop|don't submit|dont submit)\b/i.test(lowerConfirm) ||
+          lowerConfirm.includes("रद्द");
+
+        if (isConfirm) {
+          const btnId = pendingSubmitForm === "bonafide" ? "bonafide-submit-btn" : "grievance-submit-btn";
+          const submitBtn = document.getElementById(btnId) as HTMLButtonElement | null;
+          console.log(`[FormAutoFill] Confirmed submission for ${pendingSubmitForm}, clicking #${btnId}:`, Boolean(submitBtn));
+          submitBtn?.click();
+
+          setAwaitingSubmitConfirmation(null);
+          awaitingSubmitRef.current = null;
+          setPendingFormFill(null);
+          pendingFormRef.current = null;
+
+          const successMsg = "Your form has been submitted successfully.";
+          setReply(successMsg);
+          setSuggestions(["Check my attendance & marks", "Open my timetable", "Open DG Vault"]);
+          setInput("");
+          speak(successMsg, () => {
+            if (handsFreeRef.current && openRef.current) {
+              void startRecRef.current();
+            }
+          });
+          return;
+        }
+
+        if (isCancel) {
+          console.log(`[FormAutoFill] Cancelled submission for ${pendingSubmitForm}`);
+          setAwaitingSubmitConfirmation(null);
+          awaitingSubmitRef.current = null;
+          setPendingFormFill(null);
+          pendingFormRef.current = null;
+
+          const cancelMsg = "Okay, submission cancelled. You can edit the form on screen anytime.";
+          setReply(cancelMsg);
+          setSuggestions(["Check my attendance & marks", "Open my timetable"]);
+          setInput("");
+          speak(cancelMsg, () => {
+            if (handsFreeRef.current && openRef.current) {
+              void startRecRef.current();
+            }
+          });
+          return;
+        }
+      }
+
       // Conversational Form Auto-Fill: if a form is waiting for an empty field, fill it directly!
       const activeForm = pendingFormRef.current;
       if (activeForm) {
@@ -191,13 +251,19 @@ export function UdaanAssistant({
             return;
           }
 
-          // All missing fields completed!
+          // All missing fields completed — enter Final Verification & Submit Confirmation state!
           setPendingFormFill(null);
           pendingFormRef.current = null;
-          const doneMsg = `All set! I've filled ${field.label} as "${cleanedText}". Please review the form and click submit when ready.`;
-          setReply(doneMsg);
+          setAwaitingSubmitConfirmation(activeForm.formType);
+          awaitingSubmitRef.current = activeForm.formType;
+          console.log(`[FormAutoFill] All fields filled for ${activeForm.formType}; awaitingSubmitConfirmation = true`);
+
+          const verifyMsg =
+            "I have filled in all your details. Please verify them on screen—say 'Submit it' or 'Yes' to submit the form.";
+          setReply(verifyMsg);
+          setSuggestions(["Submit it", "Cancel"]);
           setInput("");
-          speak(doneMsg, () => {
+          speak(verifyMsg, () => {
             if (handsFreeRef.current && openRef.current) {
               void startRecRef.current();
             }
@@ -231,12 +297,21 @@ export function UdaanAssistant({
           onShowEmergency: (phone) => setEmergencyPhone(phone),
         });
 
+        let replyToSpeak = data.spokenReply;
         if (nextForm) {
           setPendingFormFill(nextForm);
           pendingFormRef.current = nextForm;
+        } else if (data.intent === "APPLY_BONAFIDE" || data.intent === "FILE_WIFI_COMPLAINT") {
+          const targetForm = data.intent === "APPLY_BONAFIDE" ? "bonafide" : "grievance";
+          setAwaitingSubmitConfirmation(targetForm);
+          awaitingSubmitRef.current = targetForm;
+          replyToSpeak =
+            "I have filled in all your details. Please verify them on screen—say 'Submit it' or 'Yes' to submit the form.";
+          setReply(replyToSpeak);
+          setSuggestions(["Submit it", "Cancel"]);
         }
 
-        speak(data.spokenReply, () => {
+        speak(replyToSpeak, () => {
           if (handsFreeRef.current && openRef.current) {
             void startRecRef.current();
           }

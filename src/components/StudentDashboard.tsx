@@ -688,6 +688,7 @@ export function StudentDashboard({ data, activeTab, onRefresh, udaanDirective }:
                   className="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
                 />
                 <button
+                  id="grievance-submit-btn"
                   onClick={() => {
                     void postAction({ action: "create_grievance", ...grvForm }, "Grievance logged with 24h SLA!");
                     setGrvForm({ category: "wifi", title: "", location: "", description: "" });
@@ -735,6 +736,7 @@ export function StudentDashboard({ data, activeTab, onRefresh, udaanDirective }:
                   className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
                 />
                 <button
+                  id="bonafide-submit-btn"
                   onClick={() => {
                     void postAction({ action: "create_leave_request", ...leaveForm }, "Request submitted to HOD!");
                     setLeaveForm({ requestType: "bonafide", reason: "" });
