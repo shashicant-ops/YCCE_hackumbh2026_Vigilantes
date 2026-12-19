@@ -1,7 +1,16 @@
 "use client";
 
 import React, { useState } from "react";
-import { Activity, Briefcase, Calendar, CheckCircle2, ChevronDown, ChevronUp, Cpu, Download, RefreshCw, ShieldCheck, Users, Zap } from "lucide-react";
+import { Activity, Briefcase, Calendar, CheckCircle2, ChevronDown, ChevronUp, Cpu, Download, RefreshCw, ShieldCheck, Upload, UserPlus, Users, Zap } from "lucide-react";
+
+const SAMPLE_UNSEEN_COHORT = [
+  { roll_no: "26CSE901", name: "Riya Deshmukh", department: "CSE", semester: 6, attendance: 61, cgpa: 5.8, internal_marks: 11, active_backlogs: 2, weak_subjects: ["CS302"], interests: ["AI/ML", "Cloud Computing"] },
+  { roll_no: "26CSE902", name: "Aryan Kulkarni", department: "CSE", semester: 6, attendance: 91, cgpa: 8.9, internal_marks: 27, active_backlogs: 0, weak_subjects: ["CS303"], interests: ["Cybersecurity", "Distributed Systems"] },
+  { roll_no: "26IT903", name: "Snehal Joshi", department: "IT", semester: 6, attendance: 64, cgpa: 6.1, internal_marks: 12, active_backlogs: 1, weak_subjects: ["IT301"], interests: ["Full-Stack", "DevOps"] },
+  { roll_no: "26IT904", name: "Omkar Patil", department: "IT", semester: 6, attendance: 88, cgpa: 8.6, internal_marks: 25, active_backlogs: 0, weak_subjects: ["IT302"], interests: ["Computer Networks", "IoT"] },
+  { roll_no: "26ECE905", name: "Tanvi Nair", department: "ECE", semester: 6, attendance: 59, cgpa: 5.5, internal_marks: 10, active_backlogs: 2, weak_subjects: ["EC301"], interests: ["VLSI", "Embedded Systems"] },
+  { roll_no: "26CSE906", name: "Kunal Sharma", department: "CSE", semester: 6, attendance: 84, cgpa: 8.2, internal_marks: 24, active_backlogs: 0, weak_subjects: ["CS301"], interests: ["AI/ML", "Data Structures"] },
+];
 
 interface AdminDashboardProps {
   data: Record<string, unknown>;
@@ -29,6 +38,16 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   const [allocSearch, setAllocSearch] = useState("");
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [allocMsg, setAllocMsg] = useState<string | null>(null);
+  const [cohortText, setCohortText] = useState("");
+  const [cohortLoading, setCohortLoading] = useState(false);
+  const [cohortBanner, setCohortBanner] = useState<{
+    injectedCount: number;
+    flaggedAtRiskCount: number;
+    allocatedTotal: number;
+    maxLoadViolations: number;
+    verifierPassed: boolean;
+    error?: string;
+  } | null>(null);
   const [outageForm, setOutageForm] = useState({
     outageType: "room" as "room" | "faculty",
     targetId: String(rooms[0]?.id ?? "rm_a101"),
@@ -123,6 +142,52 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
     onRefresh();
   };
 
+  const injectCohort = async (mode: "sample" | "raw") => {
+    setCohortLoading(true);
+    setCohortBanner(null);
+    try {
+      const payload =
+        mode === "sample"
+          ? { action: "inject_cohort", students: SAMPLE_UNSEEN_COHORT }
+          : { action: "inject_cohort", rawText: cohortText };
+      const res = await fetch("/api/engines", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setCohortBanner({
+          injectedCount: 0,
+          flaggedAtRiskCount: 0,
+          allocatedTotal: 0,
+          maxLoadViolations: 0,
+          verifierPassed: false,
+          error: json.error || "Cohort injection failed",
+        });
+        return;
+      }
+      setEngineOutput(JSON.stringify(json.result, null, 2));
+      setCohortBanner({
+        injectedCount: Number(json.result.injectedCount ?? 0),
+        flaggedAtRiskCount: Number(json.result.flaggedAtRiskCount ?? 0),
+        allocatedTotal: Number(json.result.allocatedTotal ?? 0),
+        maxLoadViolations: Number(json.result.maxLoadViolations ?? 0),
+        verifierPassed: Boolean(json.result.verifierPassed),
+      });
+      onRefresh();
+    } finally {
+      setCohortLoading(false);
+    }
+  };
+
+  const handleCohortFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setCohortText(text);
+  };
+
   return (
     <div className="space-y-6">
       {/* Institution-wide Department Overview */}
@@ -179,61 +244,126 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
           </div>
         </div>
 
-        {/* Live Disruption Injector */}
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-          <div className="mb-2 flex items-center gap-2 text-xs font-bold text-amber-900">
-            <Zap className="h-4 w-4 text-amber-600" /> Live Timetable Disruption Simulator & Transactional Repair
+        {/* Side-by-Side: Live Disruption Simulator + Live Unseen Cohort Injector */}
+        <div className="grid gap-4 lg:grid-cols-2">
+          {/* Live Disruption Injector */}
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+            <div className="mb-2 flex items-center gap-2 text-xs font-bold text-amber-900">
+              <Zap className="h-4 w-4 text-amber-600" /> Live Timetable Disruption Simulator &amp; Transactional Repair
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <select
+                value={outageForm.outageType}
+                onChange={(e) => {
+                  const t = e.target.value as "room" | "faculty";
+                  setOutageForm({
+                    ...outageForm,
+                    outageType: t,
+                    targetId: t === "room" ? String(rooms[0]?.id ?? "rm_a101") : String(facultyList[0]?.faculty_id ?? "FAC_CSE_01"),
+                  });
+                }}
+                className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="room">Room Outage</option>
+                <option value="faculty">Faculty Outage</option>
+              </select>
+              <select
+                value={outageForm.targetId}
+                onChange={(e) => setOutageForm({ ...outageForm, targetId: e.target.value })}
+                className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs"
+              >
+                {outageForm.outageType === "room"
+                  ? rooms.map((r) => (
+                      <option key={String(r.id)} value={String(r.id)}>
+                        Room {String(r.code)} ({String(r.room_type)})
+                      </option>
+                    ))
+                  : facultyList.map((f) => (
+                      <option key={String(f.faculty_id)} value={String(f.faculty_id)}>
+                        {String(f.full_name)}
+                      </option>
+                    ))}
+              </select>
+              <select
+                value={outageForm.dayOfWeek}
+                onChange={(e) => setOutageForm({ ...outageForm, dayOfWeek: e.target.value })}
+                className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs"
+              >
+                {["MON", "TUE", "WED", "THU", "FRI"].map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => void runEngine({ action: "repair_disruption", ...outageForm })}
+                className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+              >
+                Inject &amp; Repair Live
+              </button>
+            </div>
           </div>
-          <div className="grid gap-2 sm:grid-cols-4">
-            <select
-              value={outageForm.outageType}
-              onChange={(e) => {
-                const t = e.target.value as "room" | "faculty";
-                setOutageForm({
-                  ...outageForm,
-                  outageType: t,
-                  targetId: t === "room" ? String(rooms[0]?.id ?? "rm_a101") : String(facultyList[0]?.faculty_id ?? "FAC_CSE_01"),
-                });
-              }}
-              className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs"
-            >
-              <option value="room">Room Outage</option>
-              <option value="faculty">Faculty Outage</option>
-            </select>
-            <select
-              value={outageForm.targetId}
-              onChange={(e) => setOutageForm({ ...outageForm, targetId: e.target.value })}
-              className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs"
-            >
-              {outageForm.outageType === "room"
-                ? rooms.map((r) => (
-                    <option key={String(r.id)} value={String(r.id)}>
-                      Room {String(r.code)} ({String(r.room_type)})
-                    </option>
-                  ))
-                : facultyList.map((f) => (
-                    <option key={String(f.faculty_id)} value={String(f.faculty_id)}>
-                      {String(f.full_name)}
-                    </option>
-                  ))}
-            </select>
-            <select
-              value={outageForm.dayOfWeek}
-              onChange={(e) => setOutageForm({ ...outageForm, dayOfWeek: e.target.value })}
-              className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs"
-            >
-              {["MON", "TUE", "WED", "THU", "FRI"].map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={() => void runEngine({ action: "repair_disruption", ...outageForm })}
-              className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
-            >
-              Inject & Repair Live
-            </button>
+
+          {/* Live Unseen Student Cohort Injector */}
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+                <UserPlus className="h-4 w-4 text-indigo-600" /> Live Unseen Cohort Injection &amp; Transactional Allocation
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setCohortText(JSON.stringify(SAMPLE_UNSEEN_COHORT, null, 2))}
+                  className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                >
+                  Load Sample Template
+                </button>
+                <button
+                  disabled={cohortLoading}
+                  onClick={() => void injectCohort("sample")}
+                  className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  One-Click Sample Unseen Cohort
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              rows={3}
+              value={cohortText}
+              onChange={(e) => setCohortText(e.target.value)}
+              placeholder='Paste JSON array or CSV (roll_no,name,department,semester,attendance,cgpa,internal_marks,active_backlogs,weak_subjects,interests)...'
+              className="w-full rounded-lg border border-indigo-200 bg-white p-2 font-mono text-[11px] text-slate-800 focus:border-indigo-500 focus:outline-none"
+            />
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                <Upload className="h-3.5 w-3.5 text-indigo-600" />
+                <span>Upload JSON / CSV</span>
+                <input type="file" accept=".json,.csv,.txt" onChange={(e) => void handleCohortFile(e)} className="hidden" />
+              </label>
+
+              <button
+                disabled={cohortLoading || !cohortText.trim()}
+                onClick={() => void injectCohort("raw")}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {cohortLoading ? "Running Engines..." : "Inject & Run Engines"}
+              </button>
+            </div>
+
+            {cohortBanner && (
+              <div
+                className={`mt-2.5 rounded-lg border px-3 py-2 text-[11px] font-bold ${
+                  cohortBanner.error
+                    ? "border-rose-200 bg-rose-50 text-rose-800"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-900"
+                }`}
+              >
+                {cohortBanner.error
+                  ? cohortBanner.error
+                  : `Injected: ${cohortBanner.injectedCount} students | Flagged At-Risk: ${cohortBanner.flaggedAtRiskCount} | Allocated: ${cohortBanner.allocatedTotal} (${cohortBanner.maxLoadViolations} Hard-Cap Violations) | Verifier: ${cohortBanner.verifierPassed ? "PASS" : "FAIL"}`}
+              </div>
+            )}
           </div>
         </div>
 
