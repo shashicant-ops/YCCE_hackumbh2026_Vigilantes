@@ -18,12 +18,17 @@ export function ensureInitialized() {
       evaluateEarlyWarningRisk(db);
       generateConflictFreeTimetable(db);
     } else {
-      // Ensure timetable & allocations exist if DB was partially initialized
+      // Ensure timetable & weighted allocations exist if DB was partially initialized
       const ttCount = (db.prepare("SELECT COUNT(*) as c FROM timetable_slots").get() as { c: number }).c;
-      if (ttCount === 0) {
+      const scoredAllocCount = (
+        db.prepare("SELECT COUNT(*) as c FROM mentor_allocations WHERE is_active = 1 AND match_score > 0").get() as {
+          c: number;
+        }
+      ).c;
+      if (ttCount === 0 || scoredAllocCount === 0) {
         allocateMentorsDeterministically(db);
         evaluateEarlyWarningRisk(db);
-        generateConflictFreeTimetable(db);
+        if (ttCount === 0) generateConflictFreeTimetable(db);
       }
     }
     initialized = true;

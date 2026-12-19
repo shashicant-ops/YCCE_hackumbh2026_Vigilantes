@@ -164,7 +164,9 @@ CREATE TABLE IF NOT EXISTS mentor_allocations (
   allocated_at TEXT NOT NULL DEFAULT (datetime('now')),
   ended_at TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
-  allocation_reason TEXT NOT NULL DEFAULT 'DETERMINISTIC_BALANCED'
+  allocation_reason TEXT NOT NULL DEFAULT 'DETERMINISTIC_BALANCED',
+  match_score REAL NOT NULL DEFAULT 0,
+  match_reason TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS meetings (

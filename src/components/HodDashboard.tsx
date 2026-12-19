@@ -13,11 +13,15 @@ export function HodDashboard({ data, onRefresh }: HodDashboardProps) {
   const dept = (data.department ?? {}) as Record<string, unknown>;
   const stats = (data.deptStats ?? {}) as Record<string, unknown>;
   const mentorLoads = (data.mentorLoads ?? []) as Array<Record<string, unknown>>;
+  const deptAllocations = (data.deptAllocations ?? []) as Array<Record<string, unknown>>;
   const riskStudents = (data.riskStudents ?? []) as Array<Record<string, unknown>>;
   const escalations = (data.escalations ?? []) as Array<Record<string, unknown>>;
   const grievances = (data.grievances ?? []) as Array<Record<string, unknown>>;
   const leaveRequests = (data.leaveRequests ?? []) as Array<Record<string, unknown>>;
   const feedbackSummaries = (data.feedbackSummaries ?? []) as Array<Record<string, unknown>>;
+  const [selectedMentorId, setSelectedMentorId] = useState<string | null>(
+    mentorLoads[0]?.mentor_id ? String(mentorLoads[0].mentor_id) : null
+  );
   const [toast, setToast] = useState<string | null>(null);
 
   const postAction = async (payload: Record<string, unknown>, msg: string) => {
@@ -69,7 +73,7 @@ export function HodDashboard({ data, onRefresh }: HodDashboardProps) {
           <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-900">
             <Users className="h-4 w-4 text-indigo-600" /> Mentor Load Distribution (Hard Cap ≤ 20)
           </h3>
-          <div className="h-56">
+          <div className="h-44">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={mentorLoads}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -80,6 +84,57 @@ export function HodDashboard({ data, onRefresh }: HodDashboardProps) {
               </BarChart>
             </ResponsiveContainer>
           </div>
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {mentorLoads.map((m) => {
+              const mid = String(m.mentor_id);
+              const active = selectedMentorId === mid;
+              return (
+                <button
+                  key={mid}
+                  onClick={() => setSelectedMentorId(active ? null : mid)}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                    active ? "bg-indigo-600 text-white" : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50"
+                  }`}
+                >
+                  {String(m.mentor_name)} ({String(m.active_mentees)}/20)
+                </button>
+              );
+            })}
+          </div>
+          {selectedMentorId && (
+            <div className="mt-3 max-h-52 space-y-2 overflow-y-auto rounded-xl border border-indigo-100 bg-indigo-50/40 p-3">
+              <div className="text-xs font-bold text-indigo-950">
+                Assigned Mentees ({deptAllocations.filter((a) => String(a.mentor_id) === selectedMentorId).length})
+              </div>
+              {deptAllocations
+                .filter((a) => String(a.mentor_id) === selectedMentorId)
+                .map((a) => (
+                  <div key={String(a.student_id)} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-900">
+                        {String(a.student_name)} ({String(a.student_id)})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-indigo-700">{String(a.match_score ?? 0)}% Match</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            Boolean(a.is_at_risk) ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"
+                          }`}
+                        >
+                          {Boolean(a.is_at_risk) ? String(a.risk_level) : "LOW"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-600">{String(a.match_reason ?? "")}</div>
+                    {Boolean(a.senior_buddy_name) && (
+                      <div className="mt-1 text-[11px] font-medium text-amber-800">
+                        Senior Peer Buddy: {String(a.senior_buddy_name)} ({String(a.senior_buddy_interest ?? "")})
+                      </div>
+                    )}
+                  </div>
+                ))}
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

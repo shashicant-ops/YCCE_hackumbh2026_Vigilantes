@@ -22,6 +22,16 @@ export function getDb(): DatabaseSync {
     db.exec(schemaSql);
   }
 
+  // Safe additive migration for existing SQLite DBs
+  const allocCols = db.prepare("PRAGMA table_info(mentor_allocations)").all() as Array<{ name: string }>;
+  const colNames = new Set(allocCols.map((c) => c.name));
+  if (!colNames.has("match_score")) {
+    db.exec("ALTER TABLE mentor_allocations ADD COLUMN match_score REAL NOT NULL DEFAULT 0;");
+  }
+  if (!colNames.has("match_reason")) {
+    db.exec("ALTER TABLE mentor_allocations ADD COLUMN match_reason TEXT NOT NULL DEFAULT '';");
+  }
+
   dbInstance = db;
   return db;
 }

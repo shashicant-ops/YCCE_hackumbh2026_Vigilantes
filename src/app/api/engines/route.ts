@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ensureInitialized, getRequestActor } from "@/lib/apiAuth";
-import { allocateMentorsDeterministically } from "@/lib/engines/mentorAllocator";
+import { allocateMentorsDeterministically, reassignStudentMentor } from "@/lib/engines/mentorAllocator";
 import { authorize, resolveActorByEmail } from "@/lib/engines/rbac";
 import { evaluateEarlyWarningRisk } from "@/lib/engines/riskEngine";
 import { generateConflictFreeTimetable, repairTimetableDisruption } from "@/lib/engines/timetableScheduler";
@@ -14,6 +14,8 @@ export async function POST(req: NextRequest) {
 
   const body = (await req.json()) as {
     action: string;
+    studentId?: string;
+    newMentorId?: string;
     outageType?: "room" | "faculty";
     targetId?: string;
     dayOfWeek?: string;
@@ -25,6 +27,19 @@ export async function POST(req: NextRequest) {
     const auth = authorize(db, actor, "mentor_allocation");
     if (!auth.allowed) return NextResponse.json({ error: auth.reason }, { status: 403 });
     const result = allocateMentorsDeterministically(db, actor.userId, actor.role);
+    return NextResponse.json({ ok: true, result });
+  }
+
+  if (body.action === "reassign_mentor") {
+    const auth = authorize(db, actor, "mentor_allocation");
+    if (!auth.allowed) return NextResponse.json({ error: auth.reason }, { status: 403 });
+    if (!body.studentId || !body.newMentorId) {
+      return NextResponse.json({ error: "studentId and newMentorId are required" }, { status: 400 });
+    }
+    const result = reassignStudentMentor(db, body.studentId, body.newMentorId, actor.userId, actor.role);
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: 400 });
+    }
     return NextResponse.json({ ok: true, result });
   }
 

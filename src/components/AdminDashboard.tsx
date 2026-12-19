@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Activity, Briefcase, Calendar, CheckCircle2, Cpu, RefreshCw, ShieldCheck, Zap } from "lucide-react";
+import { Activity, Briefcase, Calendar, CheckCircle2, ChevronDown, ChevronUp, Cpu, Download, RefreshCw, ShieldCheck, Users, Zap } from "lucide-react";
 
 interface AdminDashboardProps {
   data: Record<string, unknown>;
@@ -19,8 +19,16 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   const facultyList = (data.facultyList ?? []) as Array<Record<string, unknown>>;
   const placementReadiness = (data.placementReadiness ?? []) as Array<Record<string, unknown>>;
   const auditLogs = (data.auditLogs ?? []) as Array<Record<string, unknown>>;
+  const mentorLoads = (data.mentorLoads ?? []) as Array<Record<string, unknown>>;
+  const allocationDetails = (data.allocationDetails ?? []) as Array<Record<string, unknown>>;
 
   const [engineOutput, setEngineOutput] = useState<string | null>(null);
+  const [allocOpen, setAllocOpen] = useState(true);
+  const [allocDeptFilter, setAllocDeptFilter] = useState("ALL");
+  const [allocRiskOnly, setAllocRiskOnly] = useState(false);
+  const [allocSearch, setAllocSearch] = useState("");
+  const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
+  const [allocMsg, setAllocMsg] = useState<string | null>(null);
   const [outageForm, setOutageForm] = useState({
     outageType: "room" as "room" | "faculty",
     targetId: String(rooms[0]?.id ?? "rm_a101"),
@@ -48,6 +56,70 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       body: JSON.stringify({ action: "update_calendar", ...calForm }),
     });
     setCalForm({ title: "", eventDate: "2027-01-12", description: "" });
+    onRefresh();
+  };
+
+  const hardCapViolations = mentorLoads.filter((m) => Number(m.active_mentees ?? 0) > 20).length;
+  const avgMatchScore =
+    allocationDetails.length > 0
+      ? Math.round(
+          (allocationDetails.reduce((acc, a) => acc + Number(a.match_score ?? 0), 0) / allocationDetails.length) * 10
+        ) / 10
+      : 0;
+  const seniorPeerPairsCount = allocationDetails.filter((a) => Boolean(a.senior_buddy_name)).length;
+
+  const filteredAllocations = allocationDetails.filter((a) => {
+    if (allocDeptFilter !== "ALL" && String(a.dept_code) !== allocDeptFilter) return false;
+    if (allocRiskOnly && !Boolean(a.is_at_risk)) return false;
+    if (allocSearch.trim()) {
+      const q = allocSearch.toLowerCase();
+      const hay = `${String(a.student_name)} ${String(a.mentor_name)} ${String(a.weak_subject)} ${String(a.match_reason)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const exportAllocationCsv = () => {
+    const header = ["Student ID", "Student Name", "Dept", "Risk", "Weak Subject", "Interests", "Faculty Mentor", "Senior Peer", "Match Score %", "Why Matched"];
+    const rows = filteredAllocations.map((a) => [
+      String(a.student_id),
+      String(a.student_name),
+      String(a.dept_code),
+      Boolean(a.is_at_risk) ? String(a.risk_level) : "LOW",
+      String(a.weak_subject ?? ""),
+      String(a.interests_json ?? "[]"),
+      String(a.mentor_name),
+      String(a.senior_buddy_name ?? "None"),
+      String(a.match_score ?? 0),
+      String(a.match_reason ?? ""),
+    ]);
+    const csv = [header, ...rows].map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "ycce_mentor_allocations_explainability.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleReassign = async (studentId: string, currentMentorId: string) => {
+    const targetMentorId = reassignTargets[studentId] || currentMentorId;
+    if (targetMentorId === currentMentorId) {
+      setAllocMsg("Select a different mentor in the dropdown to reassign.");
+      return;
+    }
+    const res = await fetch("/api/engines", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reassign_mentor", studentId, newMentorId: targetMentorId }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      setAllocMsg(json.error || "Reassignment blocked");
+      return;
+    }
+    setAllocMsg(`Reassigned ${studentId} (Score: ${json.result?.matchScore}%). Audit log recorded.`);
     onRefresh();
   };
 
@@ -169,6 +241,168 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
           <pre className="mt-4 max-h-52 overflow-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] text-emerald-400">
             {engineOutput}
           </pre>
+        )}
+      </div>
+
+      {/* Mentor-Mentee Allocation & Match Explainability */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            onClick={() => setAllocOpen((o) => !o)}
+            className="flex items-center gap-2 text-left text-base font-bold text-slate-900"
+          >
+            <Users className="h-5 w-5 text-indigo-600" />
+            <span>Mentor-Mentee Allocation &amp; Match Explainability</span>
+            {allocOpen ? <ChevronUp className="h-4 w-4 text-slate-500" /> : <ChevronDown className="h-4 w-4 text-slate-500" />}
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+              Total Matched: {allocationDetails.length}
+            </span>
+            <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+              Hard Cap Violations: {hardCapViolations}
+            </span>
+            <span className="rounded-full bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-700">
+              Avg Match: {avgMatchScore}%
+            </span>
+            <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
+              Senior Peer Pairs: {seniorPeerPairsCount}
+            </span>
+            <button
+              onClick={exportAllocationCsv}
+              className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Download className="h-3.5 w-3.5" /> Export Allocation CSV
+            </button>
+          </div>
+        </div>
+
+        {allocMsg && (
+          <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-900">
+            {allocMsg}
+          </div>
+        )}
+
+        {allocOpen && (
+          <div className="mt-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={allocDeptFilter}
+                onChange={(e) => setAllocDeptFilter(e.target.value)}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5"
+              >
+                <option value="ALL">All Departments</option>
+                <option value="CSE">CSE</option>
+                <option value="IT">IT</option>
+                <option value="ECE">ECE</option>
+              </select>
+              <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={allocRiskOnly}
+                  onChange={(e) => setAllocRiskOnly(e.target.checked)}
+                />
+                At-Risk Only
+              </label>
+              <input
+                placeholder="Search student, mentor, weak subject, or reason..."
+                value={allocSearch}
+                onChange={(e) => setAllocSearch(e.target.value)}
+                className="flex-1 min-w-[200px] rounded-lg border border-slate-200 px-3 py-1.5"
+              />
+            </div>
+
+            <div className="max-h-80 overflow-auto rounded-xl border border-slate-100">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="p-2.5">Student &amp; Risk</th>
+                    <th className="p-2.5">Weak Subject &amp; Interest</th>
+                    <th className="p-2.5">Assigned Mentor (Load)</th>
+                    <th className="p-2.5">Senior Peer</th>
+                    <th className="p-2.5">Score</th>
+                    <th className="p-2.5">Why Matched</th>
+                    <th className="p-2.5">Reassign (≤20)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredAllocations.map((a) => {
+                    const sid = String(a.student_id);
+                    const currentMentorId = String(a.mentor_id);
+                    const mentorLoadObj = mentorLoads.find((m) => String(m.mentor_id) === currentMentorId);
+                    const activeLoad = Number(mentorLoadObj?.active_mentees ?? 0);
+                    const sameDeptMentors = mentorLoads.filter((m) => String(m.department_id) === String(a.department_id));
+                    let interests: string[] = [];
+                    try {
+                      interests = JSON.parse(String(a.interests_json ?? "[]"));
+                    } catch {
+                      interests = [];
+                    }
+
+                    return (
+                      <tr key={sid} className="hover:bg-slate-50/70">
+                        <td className="p-2.5">
+                          <div className="font-bold text-slate-900">{String(a.student_name)}</div>
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            <span className="text-[10px] text-slate-500">{String(a.dept_code)}</span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                Boolean(a.is_at_risk) ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"
+                              }`}
+                            >
+                              {Boolean(a.is_at_risk) ? String(a.risk_level) : "LOW"}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="p-2.5">
+                          <div className="font-medium text-slate-800">{String(a.weak_subject ?? "N/A")}</div>
+                          <div className="text-[11px] text-slate-500">{interests.slice(0, 2).join(", ")}</div>
+                        </td>
+                        <td className="p-2.5">
+                          <div className="font-semibold text-slate-900">{String(a.mentor_name)}</div>
+                          <div className="text-[11px] text-indigo-600">{activeLoad}/20 mentees</div>
+                        </td>
+                        <td className="p-2.5">
+                          {a.senior_buddy_name ? (
+                            <div>
+                              <div className="font-medium text-slate-800">{String(a.senior_buddy_name)}</div>
+                              <div className="text-[10px] text-slate-500">{String(a.senior_buddy_interest ?? "")}</div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="p-2.5 font-bold text-indigo-700">{String(a.match_score ?? 0)}%</td>
+                        <td className="p-2.5 max-w-xs text-[11px] text-slate-600">{String(a.match_reason ?? "")}</td>
+                        <td className="p-2.5">
+                          <div className="flex items-center gap-1">
+                            <select
+                              value={reassignTargets[sid] ?? currentMentorId}
+                              onChange={(e) => setReassignTargets((p) => ({ ...p, [sid]: e.target.value }))}
+                              className="rounded border border-slate-200 px-1.5 py-1 text-[11px]"
+                            >
+                              {sameDeptMentors.map((m) => (
+                                <option key={String(m.mentor_id)} value={String(m.mentor_id)}>
+                                  {String(m.mentor_name)} ({String(m.active_mentees)}/20)
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              onClick={() => void handleReassign(sid, currentMentorId)}
+                              className="rounded bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                            >
+                              Reassign
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
         )}
       </div>
 

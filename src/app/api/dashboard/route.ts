@@ -447,12 +447,30 @@ export async function GET(req: NextRequest) {
       )
       .get(actor.departmentId);
 
+    const deptAllocations = db
+      .prepare(
+        `SELECT ma.student_id, ma.mentor_id, ma.match_score, ma.match_reason,
+                u.full_name as student_name, s.attendance_pct, s.cgpa, s.active_backlogs, s.interests_json,
+                COALESCE(rf.is_at_risk, 0) as is_at_risk, COALESCE(rf.risk_level, 'LOW') as risk_level,
+                bu.full_name as senior_buddy_name, pm.shared_interest as senior_buddy_interest
+         FROM mentor_allocations ma
+         JOIN students s ON s.student_id = ma.student_id
+         JOIN users u ON u.id = s.user_id
+         LEFT JOIN risk_flags rf ON rf.student_id = s.student_id
+         LEFT JOIN peer_mentorship pm ON pm.junior_student_id = s.student_id AND pm.status = 'senior_buddy'
+         LEFT JOIN users bu ON bu.id = pm.senior_or_faculty_user_id
+         WHERE ma.is_active = 1 AND s.department_id = ?
+         ORDER BY COALESCE(rf.is_at_risk, 0) DESC, ma.match_score DESC`
+      )
+      .all(actor.departmentId);
+
     return NextResponse.json({
       role: "hod",
       user,
       department: dept,
       deptStats,
       mentorLoads,
+      deptAllocations,
       riskStudents,
       escalations,
       grievances,
@@ -482,7 +500,7 @@ export async function GET(req: NextRequest) {
 
   const mentorLoads = db
     .prepare(
-      `SELECT m.mentor_id, m.max_load, d.code as dept_code, u.full_name as mentor_name,
+      `SELECT m.mentor_id, m.max_load, m.department_id, d.code as dept_code, u.full_name as mentor_name,
               COUNT(ma.id) as active_mentees
        FROM mentors m
        JOIN departments d ON d.id = m.department_id
@@ -490,6 +508,33 @@ export async function GET(req: NextRequest) {
        JOIN users u ON u.id = f.user_id
        LEFT JOIN mentor_allocations ma ON ma.mentor_id = m.mentor_id AND ma.is_active = 1
        GROUP BY m.mentor_id`
+    )
+    .all();
+
+  const allocationDetails = db
+    .prepare(
+      `SELECT ma.student_id, ma.mentor_id, ma.match_score, ma.match_reason,
+              u.full_name as student_name, s.department_id, d.code as dept_code,
+              s.cgpa, s.attendance_pct, s.active_backlogs, s.interests_json,
+              COALESCE(rf.is_at_risk, 0) as is_at_risk, COALESCE(rf.risk_level, 'LOW') as risk_level,
+              mu.full_name as mentor_name,
+              bu.full_name as senior_buddy_name, pm.shared_interest as senior_buddy_interest,
+              (SELECT sub.code || ' (' || ROUND(mk.total_pct, 0) || '%)'
+               FROM marks mk JOIN subjects sub ON sub.id = mk.subject_id
+               WHERE mk.student_id = s.student_id
+               ORDER BY mk.is_backlog DESC, mk.total_pct ASC LIMIT 1) as weak_subject
+       FROM mentor_allocations ma
+       JOIN students s ON s.student_id = ma.student_id
+       JOIN users u ON u.id = s.user_id
+       JOIN departments d ON d.id = s.department_id
+       JOIN mentors m ON m.mentor_id = ma.mentor_id
+       JOIN faculty f ON f.faculty_id = m.faculty_id
+       JOIN users mu ON mu.id = f.user_id
+       LEFT JOIN risk_flags rf ON rf.student_id = s.student_id
+       LEFT JOIN peer_mentorship pm ON pm.junior_student_id = s.student_id AND pm.status = 'senior_buddy'
+       LEFT JOIN users bu ON bu.id = pm.senior_or_faculty_user_id
+       WHERE ma.is_active = 1
+       ORDER BY COALESCE(rf.is_at_risk, 0) DESC, ma.match_score DESC`
     )
     .all();
 
@@ -534,6 +579,7 @@ export async function GET(req: NextRequest) {
     user,
     departments,
     mentorLoads,
+    allocationDetails,
     timetable,
     timetableValidation,
     outages,
