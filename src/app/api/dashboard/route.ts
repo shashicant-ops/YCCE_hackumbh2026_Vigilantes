@@ -519,7 +519,7 @@ export async function GET(req: NextRequest) {
               COALESCE(rf.is_at_risk, 0) as is_at_risk, COALESCE(rf.risk_level, 'LOW') as risk_level,
               mu.full_name as mentor_name,
               bu.full_name as senior_buddy_name, pm.shared_interest as senior_buddy_interest,
-              (SELECT sub.code || ' (' || ROUND(mk.total_pct, 0) || '%)'
+              (SELECT sub.code || ' (' || printf('%.1f', mk.total_pct) || '%)'
                FROM marks mk JOIN subjects sub ON sub.id = mk.subject_id
                WHERE mk.student_id = s.student_id
                ORDER BY mk.is_backlog DESC, mk.total_pct ASC LIMIT 1) as weak_subject

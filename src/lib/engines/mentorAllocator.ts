@@ -118,7 +118,7 @@ function computeWeightedMatch(
 
   const totalScore = Math.min(100, Math.round(weaknessPts + interestPts + loadPts));
   const weakLabel = weak
-    ? `Weak in ${weak.subjectCode} (${weak.totalPct}%${weak.isBacklog ? ", Backlog" : ""})`
+    ? `Weak in ${weak.subjectCode} (${Number(weak.totalPct).toFixed(1)}%${weak.isBacklog ? ", Backlog" : ""})`
     : "Balanced Academics";
   const intLabel = matchedInterests.length > 0 ? matchedInterests.join(", ") : interests[0] ?? "General";
   const reason = `${weakLabel} -> Expertise [${matchedSubjectDomain}] (+${weaknessPts}) | Interest [${intLabel}] (+${interestPts}) | Load ${currentLoad}/${maxCap} (+${loadPts})`;
