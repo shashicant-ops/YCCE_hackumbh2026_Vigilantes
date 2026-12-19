@@ -9,9 +9,11 @@ import {
   GraduationCap,
   LayoutDashboard,
   Lock,
+  LogIn,
   Sparkles,
   UserCheck,
   Wrench,
+  X,
 } from "lucide-react";
 import { StudentDashboard } from "@/components/StudentDashboard";
 import { FacultyDashboard } from "@/components/FacultyDashboard";
@@ -45,6 +47,10 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [udaanDirective, setUdaanDirective] = useState<UdaanDirective | null>(null);
   const [health, setHealth] = useState<{ supabaseConnected: boolean; sarvamConfigured: boolean } | null>(null);
+  const [showSignIn, setShowSignIn] = useState(false);
+  const [loginEmail, setLoginEmail] = useState("aarav.sharma@ycce.edu");
+  const [loginPassword, setLoginPassword] = useState("ycce2026");
+  const [loginError, setLoginError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -72,12 +78,19 @@ export default function HomePage() {
     void loadAll();
   }, [loadAll]);
 
-  const switchRole = async (email: string) => {
-    await fetch("/api/auth", {
+  const switchRole = async (email: string, password?: string) => {
+    setLoginError(null);
+    const res = await fetch("/api/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify(password !== undefined ? { email, password } : { email }),
     });
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      setLoginError(errJson.error || "Sign-in failed");
+      return;
+    }
+    setShowSignIn(false);
     setActiveTab("overview");
     await loadAll();
   };
@@ -136,6 +149,17 @@ export default function HomePage() {
                 ))}
               </select>
             </div>
+
+            <button
+              onClick={() => {
+                setLoginError(null);
+                setShowSignIn(true);
+              }}
+              className="flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Demo Sign-In</span>
+            </button>
 
             {/* Unified Notification Bell */}
             <div className="relative">
@@ -235,6 +259,72 @@ export default function HomePage() {
         highContrast={highContrast}
         onToggleHighContrast={() => setHighContrast((h) => !h)}
       />
+
+      {/* Demo Role Sign-In Modal */}
+      {showSignIn && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">YCCE Campus OS — Demo Role Sign-In</h3>
+                <p className="text-xs text-slate-500">One-click RBAC session login or sign in with demo credentials</p>
+              </div>
+              <button onClick={() => setShowSignIn(false)} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-4 grid gap-2 sm:grid-cols-2">
+              {demoAccounts.map((acc) => (
+                <button
+                  key={acc.email}
+                  onClick={() => void switchRole(acc.email)}
+                  className="flex flex-col items-start rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-left transition hover:border-indigo-400 hover:bg-indigo-50"
+                >
+                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold uppercase text-indigo-700">
+                    {acc.role}
+                  </span>
+                  <span className="mt-1.5 text-xs font-bold text-slate-900">{acc.label}</span>
+                  <span className="text-[11px] text-slate-500">{acc.email}</span>
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void switchRole(loginEmail, loginPassword);
+              }}
+              className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs"
+            >
+              <div className="font-bold text-slate-800">Or Sign In with Demo Email &amp; Password</div>
+              {loginError && <div className="rounded bg-rose-50 px-2.5 py-1.5 font-semibold text-rose-700">{loginError}</div>}
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  type="email"
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  placeholder="Demo email"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                />
+                <input
+                  type="password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="Password (ycce2026)"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-700"
+              >
+                Sign In &amp; Activate Role Session
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

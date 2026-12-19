@@ -5,7 +5,17 @@ import { DatabaseSync } from "node:sqlite";
 let dbInstance: DatabaseSync | null = null;
 
 export function getDbPath(): string {
-  return process.env.ERP_DB_PATH || path.join(process.cwd(), "erp.db");
+  if (process.env.ERP_DB_PATH) return process.env.ERP_DB_PATH;
+  const localPath = path.join(process.cwd(), "erp.db");
+  if (process.env.VERCEL || process.env.NETLIFY) {
+    return "/tmp/ycce_erp.db";
+  }
+  try {
+    fs.accessSync(process.cwd(), fs.constants.W_OK);
+    return localPath;
+  } catch {
+    return "/tmp/ycce_erp.db";
+  }
 }
 
 export function getDb(): DatabaseSync {
